@@ -245,6 +245,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
             {isOpen && (
                 <div className="fixed inset-0 z-100 flex items-end justify-center sm:items-center sm:p-6">
                     <motion.div
+                        key="event-modal-backdrop"
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
@@ -253,6 +254,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                     />
 
                     <motion.div
+                        key="event-modal-panel"
                         initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 40 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 40 }}
