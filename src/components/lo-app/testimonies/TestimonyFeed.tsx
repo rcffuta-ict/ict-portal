@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, BookOpen, HandHeart, Loader2, RefreshCw, Search } from "lucide-react";
+import { AlertCircle, BookOpen, Calendar, HandHeart, Loader2, RefreshCw, Search, Tag } from "lucide-react";
+import { FilterDropdown, type FilterDropdownOption } from "./FilterDropdown";
 import { MemberGate } from "./MemberGate";
 import { TestimonyCard } from "./TestimonyCard";
 import { TestimonyComposer } from "./TestimonyComposer";
 import { PulpitView } from "./PulpitView";
 import {
     getFeaturedTestimony,
+    getGuestPostStatus,
     getTestimonies,
     getTestimonyCategoryCounts,
     getTestimonyCycleCounts,
@@ -24,6 +26,7 @@ import {
 } from "@/lib/testimony-cycle";
 import type { LoEvent } from "../LoAppClient";
 import type { LoMember } from "@/lib/lo-member";
+import type { LoGuestStatus } from "@/lib/lo-guest";
 
 interface TestimonyFeedProps {
     events: LoEvent[];
@@ -36,6 +39,7 @@ type CategoryFilter = TestimonyCategory | "all";
 export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
     const [member, setMember] = useState<LoMember | null>(null);
     const [memberResolved, setMemberResolved] = useState(false);
+    const [guestStatus, setGuestStatus] = useState<LoGuestStatus | null>(null);
     const [showGate, setShowGate] = useState(false);
 
     const [testimonies, setTestimonies] = useState<Testimony[]>([]);
@@ -63,6 +67,38 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
 
     const cycles = useMemo(() => computeTestimonyCycles(new Date(), cycleSettings), [cycleSettings]);
 
+    const categoryOptions = useMemo<FilterDropdownOption<CategoryFilter>[]>(() => {
+        const available = TESTIMONY_CATEGORIES
+            // Once counts are in, an empty category is a dead end — leave it
+            // out, unless it is the one already selected.
+            .filter((option) => !categoryCounts || categoryCounts[option.id] || category === option.id)
+            .map((option) => ({
+                value: option.id as CategoryFilter,
+                label: option.label,
+                count: categoryCounts?.[option.id],
+            }));
+
+        return [
+            {
+                value: "all",
+                label: "All categories",
+                count: categoryCounts ? publishedTotal : undefined,
+            },
+            ...available,
+        ];
+    }, [categoryCounts, publishedTotal, category]);
+
+    const cycleOptions = useMemo<FilterDropdownOption<TestimonyCycleId>[]>(
+        () =>
+            cycles.allCycles.map((c) => ({
+                value: c.id,
+                label: c.label,
+                subLabel: c.sundayLabel,
+                count: cycleCounts[c.id],
+            })),
+        [cycles, cycleCounts],
+    );
+
     // Who is this? A portal session counts automatically; otherwise it's whoever
     // confirmed themselves on this device before.
     useEffect(() => {
@@ -84,12 +120,13 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
     // once (and again after a post), not on every keystroke. Both are extras: if either
     // fails the feed still works, so their errors are swallowed.
     const loadExtras = useCallback(async () => {
-        const [featuredResult, countsResult, settings, cycleCountsRes, viewer] = await Promise.all([
+        const [featuredResult, countsResult, settings, cycleCountsRes, viewer, guest] = await Promise.all([
             getFeaturedTestimony().catch(() => null),
             getTestimonyCategoryCounts().catch(() => null),
             getTestimonyCycleSettings().catch(() => DEFAULT_CYCLE_SETTINGS),
             getTestimonyCycleCounts().catch(() => null),
             getLoViewer().catch(() => null),
+            getGuestPostStatus().catch(() => null),
         ]);
         if (featuredResult?.success) setFeatured(featuredResult.data);
         if (countsResult?.success) {
@@ -99,6 +136,7 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
         if (settings) setCycleSettings(settings);
         if (cycleCountsRes) setCycleCounts(cycleCountsRes);
         if (viewer?.isExco) setIsExco(true);
+        if (guest) setGuestStatus(guest);
     }, []);
 
     useEffect(() => {
@@ -249,70 +287,30 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
                     />
                 </div>
 
-                <div className="no-scrollbar -mx-1 mt-3 flex gap-2 overflow-x-auto px-1">
-                    <CategoryChip
-                        active={category === "all"}
-                        onClick={() => setCategory("all")}
-                        label="All"
-                        count={categoryCounts ? publishedTotal : undefined}
+                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    <FilterDropdown
+                        id="testimony-category-filter"
+                        label="Category"
+                        icon={<Tag className="h-3.5 w-3.5" />}
+                        value={category}
+                        options={categoryOptions}
+                        onChange={setCategory}
+                        activeHighlight={category !== "all"}
                     />
-                    {TESTIMONY_CATEGORIES
-                        // Once counts are in, an empty category is a dead end — leave it
-                        // out, unless it is the one already selected.
-                        .filter((option) => !categoryCounts || categoryCounts[option.id] || category === option.id)
-                        .map((option) => (
-                            <CategoryChip
-                                key={option.id}
-                                active={category === option.id}
-                                onClick={() => setCategory(option.id)}
-                                label={option.label}
-                                count={categoryCounts?.[option.id]}
-                            />
-                        ))}
-                </div>
-
-                {/* Sunday Cycle Filter Chips */}
-                <div className="no-scrollbar -mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1">
-                    <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-                        Sunday:
-                    </span>
-                    {cycles.allCycles.map((c) => {
-                        const count = cycleCounts[c.id];
-                        return (
-                            <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => setCycle(c.id)}
-                                className={`min-h-7 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1.5 ${
-                                    cycle === c.id
-                                        ? "border-rcf-navy bg-rcf-navy text-white shadow-xs"
-                                        : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                                }`}
-                            >
-                                <span>{c.label}</span>
-                                {c.id !== "all" && c.id !== "older" && (
-                                    <span className={`text-[9px] ${cycle === c.id ? "text-rcf-gold font-bold" : "text-slate-400"}`}>
-                                        ({c.sundayLabel})
-                                    </span>
-                                )}
-                                {count !== undefined && (
-                                    <span
-                                        className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                                            cycle === c.id
-                                                ? "bg-white/20 text-white"
-                                                : "bg-slate-100 text-slate-600"
-                                        }`}
-                                    >
-                                        {count}
-                                    </span>
-                                )}
-                            </button>
-                        );
-                    })}
+                    <FilterDropdown
+                        id="testimony-cycle-filter"
+                        label="Sunday"
+                        icon={<Calendar className="h-3.5 w-3.5" />}
+                        value={cycle}
+                        options={cycleOptions}
+                        onChange={setCycle}
+                        align="right"
+                        activeHighlight={cycle !== "this_week"}
+                    />
                 </div>
             </div>
 
-            {/* Compose — members post; everyone else is offered the membership check */}
+            {/* Compose — members post freely; visitors get guest mode up to the configured limit */}
             {memberResolved &&
                 (member ? (
                     <>
@@ -338,6 +336,7 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
                     </>
                 ) : showGate ? (
                     <MemberGate
+                        onCancel={() => setShowGate(false)}
                         onVerified={(verified) => {
                             setMember(verified);
                             setShowGate(false);
@@ -345,24 +344,13 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
                         }}
                     />
                 ) : (
-                    <div className="border-b border-slate-100 px-4 py-5">
-                        <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                            <p className="text-sm font-semibold text-slate-900">
-                                Have a testimony to share?
-                            </p>
-                            <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                                Testimonies are posted by fellowship members. Confirm your
-                                membership once on this device — no account or password needed.
-                            </p>
-                            <button
-                                type="button"
-                                onClick={() => setShowGate(true)}
-                                className="mt-3 w-full rounded-2xl bg-rcf-navy px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-rcf-navy-light sm:w-auto"
-                            >
-                                Share a testimony
-                            </button>
-                        </div>
-                    </div>
+                    <TestimonyComposer
+                        member={null}
+                        guestStatus={guestStatus}
+                        events={events}
+                        onPosted={onPosted}
+                        onRequestMemberGate={() => setShowGate(true)}
+                    />
                 ))}
 
             {isPulpitMode ? (
@@ -400,13 +388,28 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
                         <HandHeart className="h-8 w-8 text-rcf-navy/30" />
                     </div>
                     <h3 className="mb-1 text-lg font-bold text-slate-900">
-                        {search || category !== "all" ? "Nothing here yet" : "No testimonies yet"}
+                        {search || category !== "all" || cycle !== "all"
+                            ? "Nothing here yet"
+                            : "No testimonies yet"}
                     </h3>
                     <p className="max-w-sm text-sm text-slate-500">
-                        {search || category !== "all"
-                            ? "Try a different search or category."
+                        {search || category !== "all" || cycle !== "all"
+                            ? "Try adjusting your search, category, or Sunday filter."
                             : "Be the first to testify of what God has done."}
                     </p>
+                    {(search || category !== "all" || cycle !== "all") && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSearch("");
+                                setCategory("all");
+                                setCycle("all");
+                            }}
+                            className="mt-4 inline-flex min-h-9 items-center rounded-full border border-slate-200 bg-white px-4 text-xs font-semibold text-rcf-navy transition-colors hover:border-rcf-navy/40 hover:bg-slate-50"
+                        >
+                            View all testimonies
+                        </button>
+                    )}
                 </div>
             ) : (
                 <div>
@@ -474,38 +477,5 @@ export function TestimonyFeed({ events, onNotify }: TestimonyFeedProps) {
                 </div>
             )}
         </>
-    );
-}
-
-function CategoryChip({
-    active,
-    onClick,
-    label,
-    count,
-}: {
-    active: boolean;
-    onClick: () => void;
-    label: string;
-    /** Published testimonies in this category; omitted until the counts arrive. */
-    count?: number;
-}) {
-    return (
-        <button
-            type="button"
-            onClick={onClick}
-            aria-pressed={active}
-            className={`inline-flex min-h-9 shrink-0 items-center rounded-full px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                active
-                    ? "bg-rcf-navy text-white"
-                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:text-slate-900"
-            }`}
-        >
-            {label}
-            {count !== undefined && (
-                <span className={`ml-1.5 tabular-nums ${active ? "text-white/70" : "text-slate-400"}`}>
-                    {count}
-                </span>
-            )}
-        </button>
     );
 }

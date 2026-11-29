@@ -104,8 +104,14 @@ export default async function TestimonyPage({ params }: PageProps) {
                         {testimony.title}
                     </h1>
 
-                    <p className="mt-2 text-sm text-slate-500">
-                        {testimony.authorName} · {formatEventDate(date)}
+                    <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-slate-500">
+                        <span>{testimony.authorName}</span>
+                        {testimony.isGuest && (
+                            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-600 uppercase">
+                                Guest
+                            </span>
+                        )}
+                        <span>· {formatEventDate(date)}</span>
                     </p>
                     {testimony.editedAt && (
                         <p className="mt-1 inline-flex items-center gap-1 text-xs text-slate-400">

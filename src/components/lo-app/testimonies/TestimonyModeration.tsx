@@ -5,12 +5,14 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
     BookOpen,
+    Calendar,
     Check,
     CheckCircle2,
     ChevronDown,
     Clock,
     Copy,
     EyeOff,
+    Filter,
     Loader2,
     PencilLine,
     RefreshCw,
@@ -19,13 +21,16 @@ import {
     Star,
     X,
 } from "lucide-react";
+import { FilterDropdown, type FilterDropdownOption } from "./FilterDropdown";
 import {
     editTestimonyAction,
+    getGuestPostLimitSetting,
     getTestimoniesForReview,
     getTestimonyCycleCounts,
     getTestimonyCycleSettings,
     moderateTestimony,
     setTestimonyFeatured,
+    updateGuestPostLimitAction,
     updateWeeklyCutoffAction,
     type ReviewFilter,
 } from "@/app/lo-app/testimonies/actions";
@@ -89,6 +94,8 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
     const [updatingCutoff, setUpdatingCutoff] = useState(false);
     const [overrideInput, setOverrideInput] = useState("");
     const [defaultInput, setDefaultInput] = useState("");
+    const [guestLimit, setGuestLimit] = useState(5);
+    const [guestLimitInput, setGuestLimitInput] = useState("5");
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [hasMore, setHasMore] = useState(false);
@@ -99,16 +106,34 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
 
     const cycles = useMemo(() => computeTestimonyCycles(new Date(), cycleSettings), [cycleSettings]);
 
+    const statusOptions = useMemo<FilterDropdownOption<ReviewFilter>[]>(
+        () => FILTERS.map((option) => ({ value: option.id, label: option.label })),
+        [],
+    );
+
+    const cycleOptions = useMemo<FilterDropdownOption<TestimonyCycleId>[]>(
+        () =>
+            cycles.allCycles.map((c) => ({
+                value: c.id,
+                label: c.label,
+                subLabel: c.sundayLabel,
+                count: cycleCounts[c.id],
+            })),
+        [cycles, cycleCounts],
+    );
+
     const load = useCallback(async (which: ReviewFilter, whichCycle: TestimonyCycleId) => {
         setLoading(true);
         setLoadError(null);
         try {
-            const [result, settings, counts] = await Promise.all([
+            const [result, settings, counts, currentGuestLimit] = await Promise.all([
                 getTestimoniesForReview({ filter: which, cycle: whichCycle }),
                 getTestimonyCycleSettings(),
                 getTestimonyCycleCounts().catch(() => null),
+                getGuestPostLimitSetting().catch(() => 5),
             ]);
             setCycleSettings(settings);
+            setGuestLimit(currentGuestLimit);
             if (counts) setCycleCounts(counts);
             if (result.success) {
                 setItems(result.data);
@@ -222,6 +247,28 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
         }
     };
 
+    const handleSaveGuestLimit = async () => {
+        const parsed = parseInt(guestLimitInput, 10);
+        if (isNaN(parsed) || parsed < 0 || parsed > 100) {
+            onNotify?.("error", "Enter a whole number between 0 and 100");
+            return;
+        }
+        setUpdatingCutoff(true);
+        try {
+            const res = await updateGuestPostLimitAction(parsed);
+            if (res.success) {
+                setGuestLimit(parsed);
+                onNotify?.("success", `Guest testimony limit updated to ${parsed}`);
+            } else {
+                onNotify?.("error", res.error || "Failed to update guest limit");
+            }
+        } catch {
+            onNotify?.("error", "Failed to update guest limit");
+        } finally {
+            setUpdatingCutoff(false);
+        }
+    };
+
     const handleCopyAll = () => {
         const publishedItems = items.filter((t) => t.status === "approved");
         if (publishedItems.length === 0) {
@@ -292,6 +339,7 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
                             onClick={() => {
                                 setOverrideInput("");
                                 setDefaultInput(cycleSettings.cutoffTime);
+                                setGuestLimitInput(String(guestLimit));
                                 setShowCutoffModal(true);
                             }}
                             className="inline-flex min-h-8 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-rcf-navy"
@@ -321,68 +369,27 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
                 </p>
             )}
 
-            {/* Status tabs */}
-            <div className="no-scrollbar -mx-1 mb-2.5 flex gap-2 overflow-x-auto px-1" role="tablist" aria-label="Review filters">
-                {FILTERS.map((option) => (
-                    <button
-                        key={option.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={filter === option.id}
-                        onClick={() => setFilter(option.id)}
-                        className={`min-h-10 shrink-0 rounded-xl border px-3 text-xs font-semibold whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rcf-navy ${
-                            filter === option.id
-                                ? "border-rcf-navy bg-rcf-navy text-white"
-                                : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                        }`}
-                    >
-                        {option.label}
-                    </button>
-                ))}
-            </div>
-
-            {/* Cycle tabs */}
-            <div className="mb-4">
-                <div className="no-scrollbar -mx-1 flex items-center gap-1.5 overflow-x-auto px-1" role="tablist" aria-label="Reading cycle filters">
-                    <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-                        Cycle:
-                    </span>
-                    {cycles.allCycles.map((c) => {
-                        const count = cycleCounts[c.id];
-                        return (
-                            <button
-                                key={c.id}
-                                type="button"
-                                role="tab"
-                                aria-selected={cycle === c.id}
-                                onClick={() => setCycle(c.id)}
-                                className={`min-h-8 shrink-0 rounded-full border px-3 text-xs font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rcf-navy ${
-                                    cycle === c.id
-                                        ? "border-rcf-navy bg-rcf-navy text-white shadow-xs"
-                                        : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                                }`}
-                            >
-                                <span>{c.label}</span>
-                                {c.id !== "all" && c.id !== "older" && (
-                                    <span className={`text-[10px] ${cycle === c.id ? "text-rcf-gold font-bold" : "text-slate-400"}`}>
-                                        ({c.sundayLabel})
-                                    </span>
-                                )}
-                                {count !== undefined && (
-                                    <span
-                                        className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                                            cycle === c.id
-                                                ? "bg-white/20 text-white"
-                                                : "bg-slate-100 text-slate-600"
-                                        }`}
-                                    >
-                                        {count}
-                                    </span>
-                                )}
-                            </button>
-                        );
-                    })}
-                </div>
+            {/* Status & Sunday cycle filters */}
+            <div className="mb-4 grid grid-cols-2 gap-2">
+                <FilterDropdown
+                    id="moderation-status-filter"
+                    label="Status"
+                    icon={<Filter className="h-3.5 w-3.5" />}
+                    value={filter}
+                    options={statusOptions}
+                    onChange={setFilter}
+                    activeHighlight={filter !== "pending"}
+                />
+                <FilterDropdown
+                    id="moderation-cycle-filter"
+                    label="Sunday"
+                    icon={<Calendar className="h-3.5 w-3.5" />}
+                    value={cycle}
+                    options={cycleOptions}
+                    onChange={setCycle}
+                    align="right"
+                    activeHighlight={cycle !== "this_week"}
+                />
             </div>
 
             {loading ? (
@@ -557,6 +564,37 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
                                     </button>
                                 </div>
                             </div>
+
+                            <hr className="border-slate-100" />
+
+                            <div>
+                                <label htmlFor="guest-post-limit" className="mb-1 block font-bold text-slate-700">
+                                    Guest Testimony Limit
+                                </label>
+                                <p className="mb-2 text-[11px] text-slate-500">
+                                    How many testimonies an unregistered visitor can share per device
+                                    before being asked to register via a Level Coordinator (default 5).
+                                </p>
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        id="guest-post-limit"
+                                        type="number"
+                                        min={0}
+                                        max={100}
+                                        value={guestLimitInput}
+                                        onChange={(e) => setGuestLimitInput(e.target.value)}
+                                        className="w-24 rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-rcf-navy focus:outline-none focus:ring-2 focus:ring-rcf-navy/20"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={updatingCutoff || guestLimitInput === String(guestLimit)}
+                                        onClick={handleSaveGuestLimit}
+                                        className="rounded-xl border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                    >
+                                        Save Limit
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
                         <div className="mt-6 flex justify-end">
@@ -613,15 +651,20 @@ function ReviewCard({
             </div>
 
             <h3 className="mt-2.5 text-sm font-bold text-slate-900">{item.title}</h3>
-            <p className="mt-1 text-xs text-slate-500">
-                by {item.authorName}
+            <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                <span>by {item.authorName}</span>
+                {item.isGuest && (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-600 uppercase">
+                        Guest
+                    </span>
+                )}
                 {item.isAnonymous && (
-                    <span className="ml-1.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
                         posted anonymously
                     </span>
                 )}
                 {item.editedAt && (
-                    <span className="ml-1.5 inline-flex items-center gap-1 text-[10px] text-slate-400">
+                    <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
                         <PencilLine className="h-3 w-3" aria-hidden="true" /> edited
                     </span>
                 )}

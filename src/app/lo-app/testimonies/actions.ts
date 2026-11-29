@@ -4,6 +4,14 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { getLoAccess } from "@/lib/lo-admin";
 import { getLoMember, requireLoMember } from "@/lib/lo-member";
+import {
+    getGuestLinkId,
+    getGuestPostLimit,
+    getGuestStatus,
+    getOrCreateGuestLink,
+    incrementGuestPostCount,
+    type LoGuestStatus,
+} from "@/lib/lo-guest";
 import { getCurrentContext } from "@/lib/access-control";
 import {
     computeTestimonyCycles,
@@ -33,7 +41,7 @@ import {
  */
 
 const PUBLIC_COLUMNS =
-    "id, title, body, category, scripture_reference, author_profile_id, author_name, is_anonymous, event_id, status, review_note, published_at, share_count, created_at, is_featured, edited_at";
+    "id, title, body, category, scripture_reference, author_profile_id, author_name, is_anonymous, is_guest, guest_link_id, event_id, status, review_note, published_at, share_count, created_at, is_featured, edited_at";
 
 interface TestimonyRow {
     id: string;
@@ -44,6 +52,8 @@ interface TestimonyRow {
     author_profile_id: string | null;
     author_name: string;
     is_anonymous: boolean;
+    is_guest: boolean;
+    guest_link_id: string | null;
     event_id: string | null;
     status: string;
     review_note: string | null;
@@ -64,9 +74,12 @@ function toPublicTestimony(
     amenCount: number,
     viewerHasAmened: boolean,
     viewerProfileId: string | null,
+    viewerGuestLinkId: string | null,
     isModerator: boolean,
 ): Testimony {
-    const isOwn = !!viewerProfileId && row.author_profile_id === viewerProfileId;
+    const isOwn =
+        (!!viewerProfileId && row.author_profile_id === viewerProfileId) ||
+        (!!viewerGuestLinkId && row.guest_link_id === viewerGuestLinkId);
     const revealName = !row.is_anonymous || isOwn || isModerator;
 
     return {
@@ -77,6 +90,7 @@ function toPublicTestimony(
         scriptureReference: row.scripture_reference,
         authorName: revealName ? row.author_name : "Anonymous",
         isAnonymous: row.is_anonymous,
+        isGuest: !!row.is_guest,
         isOwn,
         eventId: row.event_id,
         status: row.status as TestimonyStatus,
@@ -124,11 +138,19 @@ async function amenData(
 async function present(
     rows: TestimonyRow[],
     viewerProfileId: string | null,
+    viewerGuestLinkId: string | null,
     isModerator: boolean,
 ): Promise<Testimony[]> {
     const { counts, mine } = await amenData(rows.map((r) => r.id), viewerProfileId);
     return rows.map((row) =>
-        toPublicTestimony(row, counts[row.id] || 0, mine.has(row.id), viewerProfileId, isModerator),
+        toPublicTestimony(
+            row,
+            counts[row.id] || 0,
+            mine.has(row.id),
+            viewerProfileId,
+            viewerGuestLinkId,
+            isModerator,
+        ),
     );
 }
 
@@ -230,6 +252,7 @@ export async function getTestimonies(options?: {
     try {
         const [member, access] = await Promise.all([getLoMember(), getLoAccess()]);
         const viewerProfileId = member?.profileId || null;
+        const viewerGuestLinkId = viewerProfileId ? null : await getGuestLinkId();
 
         let query = db
             .from("testimonies")
@@ -243,6 +266,8 @@ export async function getTestimonies(options?: {
 
         if (viewerProfileId) {
             query = query.or(`status.eq.approved,author_profile_id.eq.${viewerProfileId}`);
+        } else if (viewerGuestLinkId) {
+            query = query.or(`status.eq.approved,guest_link_id.eq.${viewerGuestLinkId}`);
         } else {
             query = query.eq("status", "approved");
         }
@@ -275,7 +300,7 @@ export async function getTestimonies(options?: {
 
         return {
             success: true,
-            data: await present(page, viewerProfileId, access.canRead),
+            data: await present(page, viewerProfileId, viewerGuestLinkId, access.canRead),
             hasMore,
         };
     } catch (error) {
@@ -303,7 +328,12 @@ export async function getFeaturedTestimony() {
         if (error) throw new Error(error.message);
         if (!data) return { success: true, data: null };
 
-        const [testimony] = await present([data as TestimonyRow], viewerProfileId, access.canRead);
+        const [testimony] = await present(
+            [data as TestimonyRow],
+            viewerProfileId,
+            null,
+            access.canRead,
+        );
         return { success: true, data: testimony };
     } catch (error) {
         console.error("testimonies: getFeaturedTestimony failed", error);
@@ -340,6 +370,7 @@ export async function getTestimonyById(id: string) {
     try {
         const [member, access] = await Promise.all([getLoMember(), getLoAccess()]);
         const viewerProfileId = member?.profileId || null;
+        const viewerGuestLinkId = viewerProfileId ? null : await getGuestLinkId();
 
         const { data, error } = await db
             .from("testimonies")
@@ -351,13 +382,15 @@ export async function getTestimonyById(id: string) {
         if (!data) return { success: false, error: "Testimony not found", data: null };
 
         const row = data as TestimonyRow;
-        const isOwn = !!viewerProfileId && row.author_profile_id === viewerProfileId;
+        const isOwn =
+            (!!viewerProfileId && row.author_profile_id === viewerProfileId) ||
+            (!!viewerGuestLinkId && row.guest_link_id === viewerGuestLinkId);
 
         if (row.status !== "approved" && !isOwn && !access.canRead) {
             return { success: false, error: "Testimony not found", data: null };
         }
 
-        const [testimony] = await present([row], viewerProfileId, access.canRead);
+        const [testimony] = await present([row], viewerProfileId, viewerGuestLinkId, access.canRead);
         return { success: true, data: testimony };
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to load testimony";
@@ -404,7 +437,7 @@ export async function getRelatedTestimonies(id: string, category: string) {
 
         if (error) throw new Error(error.message);
         // Related cards show no Amen state and no private fields: viewer-less on purpose.
-        return { success: true, data: await present((data || []) as TestimonyRow[], null, false) };
+        return { success: true, data: await present((data || []) as TestimonyRow[], null, null, false) };
     } catch (error) {
         console.error("testimonies: related failed", error);
         return { success: false, data: [] as Testimony[] };
@@ -480,7 +513,7 @@ export async function getTestimoniesForReview(options?: {
         const rows = (data || []) as TestimonyRow[];
         return {
             success: true,
-            data: await present(rows.slice(0, REVIEW_PAGE_SIZE), null, true),
+            data: await present(rows.slice(0, REVIEW_PAGE_SIZE), null, null, true),
             hasMore: rows.length > REVIEW_PAGE_SIZE,
             canModerate: access.canModerate,
         };
@@ -491,6 +524,27 @@ export async function getTestimoniesForReview(options?: {
 }
 
 // ─── Writes ───
+
+function validateTestimonyContent(
+    rawTitle: string,
+    rawBody: string,
+): { ok: true; title: string; body: string } | { ok: false; error: string } {
+    const title = rawTitle.trim();
+    const body = rawBody.trim();
+
+    if (title.length < 3 || title.length > 120) {
+        return { ok: false, error: "Give your testimony a short title (3-120 characters)." };
+    }
+    if (body.length < 20 || body.length > 5000) {
+        return { ok: false, error: "Tell us a little more — at least 20 characters." };
+    }
+
+    return { ok: true, title, body };
+}
+
+export async function getGuestPostStatus(): Promise<LoGuestStatus> {
+    return getGuestStatus();
+}
 
 export async function submitTestimony(input: {
     title: string;
@@ -504,28 +558,22 @@ export async function submitTestimony(input: {
         // Members only — enforced here, not just by hiding the composer.
         const member = await requireLoMember();
 
-        const title = input.title.trim();
-        const body = input.body.trim();
-
-        if (title.length < 3 || title.length > 120) {
-            return { success: false, error: "Give your testimony a short title (3-120 characters)." };
-        }
-        if (body.length < 20 || body.length > 5000) {
-            return { success: false, error: "Tell us a little more — at least 20 characters." };
-        }
+        const validated = validateTestimonyContent(input.title, input.body);
+        if (!validated.ok) return { success: false, error: validated.error };
 
         const category = isCategory(input.category) ? input.category : "other";
 
         const { data, error } = await db
             .from("testimonies")
             .insert({
-                title,
-                body,
+                title: validated.title,
+                body: validated.body,
                 category,
                 scripture_reference: input.scriptureReference?.trim() || null,
                 author_profile_id: member.profileId,
                 author_name: member.fullName,
                 is_anonymous: !!input.isAnonymous,
+                is_guest: false,
                 event_id: input.eventId || null,
                 status: "pending",
             })
@@ -535,6 +583,73 @@ export async function submitTestimony(input: {
         if (error) throw new Error(error.message);
 
         return { success: true, data: { id: data.id as string } };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to post testimony";
+        return { success: false, error: message };
+    }
+}
+
+export async function submitGuestTestimony(input: {
+    guestName: string;
+    title: string;
+    body: string;
+    category: string;
+    scriptureReference?: string;
+    eventId?: string | null;
+}) {
+    try {
+        const guestName = input.guestName.trim();
+        if (guestName.length < 2 || guestName.length > 60) {
+            return {
+                success: false,
+                error: "Please enter the name you want shown on your testimony (2-60 characters).",
+            };
+        }
+
+        const validated = validateTestimonyContent(input.title, input.body);
+        if (!validated.ok) return { success: false, error: validated.error };
+
+        const guest = await getOrCreateGuestLink();
+        if (guest.isRestricted || guest.postCount >= guest.limit || !guest.guestLinkId) {
+            return {
+                success: false,
+                restricted: true,
+                error: `You've used all ${guest.limit} guest testimony posts. Please reach out to your Level Coordinator for a registration link to register your details and continue sharing.`,
+            };
+        }
+
+        const category = isCategory(input.category) ? input.category : "other";
+
+        const { data, error } = await db
+            .from("testimonies")
+            .insert({
+                title: validated.title,
+                body: validated.body,
+                category,
+                scripture_reference: input.scriptureReference?.trim() || null,
+                author_profile_id: null,
+                author_name: guestName,
+                is_anonymous: false,
+                is_guest: true,
+                guest_link_id: guest.guestLinkId,
+                event_id: input.eventId || null,
+                status: "pending",
+            })
+            .select("id")
+            .single();
+
+        if (error) throw new Error(error.message);
+
+        const newCount = await incrementGuestPostCount(guest.guestLinkId, guest.postCount);
+
+        return {
+            success: true,
+            data: {
+                id: data.id as string,
+                postsRemaining: Math.max(0, guest.limit - newCount),
+                limit: guest.limit,
+            },
+        };
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to post testimony";
         return { success: false, error: message };
@@ -819,6 +934,41 @@ export async function updateWeeklyCutoffAction(input: {
         return { success: true };
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to update cut-off";
+        return { success: false, error: message };
+    }
+}
+
+export async function getGuestPostLimitSetting(): Promise<number> {
+    return getGuestPostLimit();
+}
+
+/**
+ * Adjust the maximum number of guest testimonies allowed per unregistered device.
+ */
+export async function updateGuestPostLimitAction(limit: number) {
+    try {
+        const access = await requireCutoffManager();
+        if (!Number.isInteger(limit) || limit < 0 || limit > 100) {
+            return { success: false, error: "Guest post limit must be a whole number between 0 and 100." };
+        }
+
+        const { error } = await db
+            .from("testimony_settings")
+            .upsert({
+                id: true,
+                guest_post_limit: limit,
+                updated_by: access.profileId,
+                updated_at: new Date().toISOString(),
+            });
+
+        if (error) throw new Error(error.message);
+
+        revalidatePath("/lo-app");
+        revalidatePath("/lo-app/testimonies");
+
+        return { success: true, limit };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to update guest limit";
         return { success: false, error: message };
     }
 }

@@ -7,6 +7,8 @@ import type { LoMember } from "@/lib/lo-member";
 
 interface MemberGateProps {
     onVerified: (member: LoMember) => void;
+    /** Optional cancel handler to return to guest mode. */
+    onCancel?: () => void;
     /** Shown above the form so the prompt explains why it appeared. */
     reason?: string;
 }
@@ -19,7 +21,7 @@ interface MemberGateProps {
  * roster data, and a mismatch always comes back as the same vague message so it
  * can't be used to probe whether a matric number exists.
  */
-export function MemberGate({ onVerified, reason }: MemberGateProps) {
+export function MemberGate({ onVerified, onCancel, reason }: MemberGateProps) {
     const [identifier, setIdentifier] = useState("");
     const [surname, setSurname] = useState("");
     const [submitting, setSubmitting] = useState(false);
@@ -110,20 +112,32 @@ export function MemberGate({ onVerified, reason }: MemberGateProps) {
                         </div>
                     )}
 
-                    <button
-                        type="submit"
-                        disabled={submitting || !identifier.trim() || !surname.trim()}
-                        className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rcf-navy px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-rcf-navy-light disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        {submitting ? (
-                            <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                Checking...
-                            </>
-                        ) : (
-                            "Continue"
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                        {onCancel && (
+                            <button
+                                type="button"
+                                onClick={onCancel}
+                                disabled={submitting}
+                                className="flex w-full items-center justify-center rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 sm:w-auto"
+                            >
+                                Back
+                            </button>
                         )}
-                    </button>
+                        <button
+                            type="submit"
+                            disabled={submitting || !identifier.trim() || !surname.trim()}
+                            className="flex w-full flex-1 items-center justify-center gap-2 rounded-2xl bg-rcf-navy px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-rcf-navy-light disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {submitting ? (
+                                <>
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                    Checking...
+                                </>
+                            ) : (
+                                "Continue"
+                            )}
+                        </button>
+                    </div>
 
                     <p className="text-center text-[11px] leading-relaxed text-slate-400">
                         This only unlocks posting testimonies — it doesn&apos;t sign you

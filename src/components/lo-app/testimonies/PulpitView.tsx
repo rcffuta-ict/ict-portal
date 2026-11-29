@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { BookOpen, Check, Copy, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { BookOpen, Calendar, Check, Copy, X } from "lucide-react";
+import { FilterDropdown, type FilterDropdownOption } from "./FilterDropdown";
 import { TESTIMONY_CATEGORIES, type Testimony } from "@/lib/testimonies";
 import type { TestimonyCycles, TestimonyCycleId, CycleRange } from "@/lib/testimony-cycle";
 
@@ -29,6 +30,17 @@ export function PulpitView({
     onNotify,
 }: PulpitViewProps) {
     const [readIds, setReadIds] = useState<Record<string, boolean>>({});
+
+    const cycleOptions = useMemo<FilterDropdownOption<TestimonyCycleId>[]>(
+        () =>
+            cycles.allCycles.map((c: CycleRange) => ({
+                value: c.id,
+                label: c.label,
+                subLabel: c.sundayLabel,
+                count: cycleCounts?.[c.id],
+            })),
+        [cycles, cycleCounts],
+    );
 
     const approvedItems = items.filter((t) => t.status === "approved");
 
@@ -92,46 +104,17 @@ export function PulpitView({
 
                 {/* Cycle Switcher inside Pulpit View */}
                 {onCycleChange && (
-                    <div className="mt-4 pt-3 border-t border-white/10">
-                        <div className="no-scrollbar -mx-1 flex items-center gap-1.5 overflow-x-auto px-1">
-                            <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-white/60 mr-1">
-                                Sunday:
-                            </span>
-                            {cycles.allCycles.map((c: CycleRange) => {
-                                const count = cycleCounts?.[c.id];
-                                const isCurrent = cycle === c.id;
-                                return (
-                                    <button
-                                        key={c.id}
-                                        type="button"
-                                        onClick={() => onCycleChange(c.id)}
-                                        className={`min-h-7 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1.5 ${
-                                            isCurrent
-                                                ? "border-rcf-gold bg-rcf-gold text-rcf-navy shadow-xs font-bold"
-                                                : "border-white/20 bg-white/10 text-white/80 hover:bg-white/20 hover:text-white"
-                                        }`}
-                                    >
-                                        <span>{c.label}</span>
-                                        {c.id !== "all" && c.id !== "older" && (
-                                            <span className={`text-[9px] ${isCurrent ? "text-rcf-navy/80" : "text-white/60"}`}>
-                                                ({c.sundayLabel})
-                                            </span>
-                                        )}
-                                        {count !== undefined && (
-                                            <span
-                                                className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                                                    isCurrent
-                                                        ? "bg-rcf-navy text-rcf-gold"
-                                                        : "bg-white/20 text-white"
-                                                }`}
-                                            >
-                                                {count}
-                                            </span>
-                                        )}
-                                    </button>
-                                );
-                            })}
-                        </div>
+                    <div className="mt-4 border-t border-white/10 pt-3">
+                        <FilterDropdown
+                            id="pulpit-cycle-filter"
+                            label="Sunday reading cycle"
+                            icon={<Calendar className="h-3.5 w-3.5" />}
+                            value={cycle}
+                            options={cycleOptions}
+                            onChange={onCycleChange}
+                            variant="navy"
+                            className="w-full sm:max-w-xs"
+                        />
                     </div>
                 )}
             </div>
@@ -229,11 +212,16 @@ export function PulpitView({
                                             : "border-slate-100 text-slate-500"
                                     }`}
                                 >
-                                    <span>
+                                    <span className="inline-flex flex-wrap items-center gap-1.5">
                                         Shared by:{" "}
                                         <strong className={isRead ? "text-emerald-950 font-bold" : "text-slate-900"}>
                                             {item.isAnonymous ? "Anonymous Member" : item.authorName}
                                         </strong>
+                                        {item.isGuest && (
+                                            <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-700 uppercase">
+                                                Guest
+                                            </span>
+                                        )}
                                     </span>
                                     <span
                                         className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${

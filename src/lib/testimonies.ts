@@ -49,6 +49,8 @@ export interface Testimony {
     /** "Anonymous" unless the viewer is the author or a moderator. */
     authorName: string;
     isAnonymous: boolean;
+    /** True when submitted by an unregistered visitor in Guest mode. */
+    isGuest?: boolean;
     /** True when the viewer posted this — unlocks seeing its pending/rejected state. */
     isOwn: boolean;
     eventId: string | null;

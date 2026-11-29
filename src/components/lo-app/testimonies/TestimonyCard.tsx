@@ -106,6 +106,11 @@ export function TestimonyCard({
                         <span className="text-sm font-semibold text-slate-900">
                             {testimony.authorName}
                         </span>
+                        {testimony.isGuest && (
+                            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-600 uppercase">
+                                Guest
+                            </span>
+                        )}
                         {testimony.isOwn && (
                             <span className="rounded-md bg-rcf-navy/5 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-rcf-navy uppercase">
                                 You
