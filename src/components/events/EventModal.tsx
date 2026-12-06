@@ -94,8 +94,8 @@ function Toggle({
     ...rest
 }: React.InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
     return (
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-rcf-navy/30">
-            <input type="checkbox" className="peer sr-only" {...rest} />
+        <label className="relative flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-rcf-navy/30">
+            <input type="checkbox" className="peer sr-only top-1/2 left-4" {...rest} />
             <span className="relative h-6 w-11 shrink-0 rounded-full bg-slate-200 transition-colors after:absolute after:top-1 after:left-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-rcf-navy peer-checked:after:translate-x-5 peer-focus-visible:ring-4 peer-focus-visible:ring-rcf-navy/20" />
             <span className="min-w-0">
                 <span className="block text-sm font-semibold text-slate-900">{label}</span>
@@ -282,9 +282,9 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                         role="dialog"
                         aria-modal="true"
                         aria-labelledby="event-modal-title"
-                        className="max-h-modal relative flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
+                        className="max-h-modal relative flex w-full max-w-2xl flex-col overflow-clip rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
                     >
-                        <header className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:px-8">
+                        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:px-8">
                             <div>
                                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                                     Admin console
@@ -311,7 +311,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                             // min-h-0 lets the form shrink so IT scrolls instead of
                             // pushing the footer off; overscroll-contain stops a fling at
                             // the end of the form from scrolling the page behind.
-                            className="min-h-0 flex-1 space-y-8 overflow-y-auto overscroll-contain px-5 py-6 sm:px-8"
+                            className="relative min-h-0 flex-1 space-y-8 overflow-y-auto overscroll-contain px-5 py-6 sm:px-8"
                         >
                             {error && (
                                 <div className="flex items-start gap-3 rounded-2xl border border-red-100 bg-red-50 p-4">
@@ -608,7 +608,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                             </section>
                         </form>
 
-                        <footer className="flex flex-col-reverse gap-3 border-t border-slate-100 px-5 py-4 pb-safe sm:flex-row sm:justify-end sm:px-8">
+                        <footer className="flex shrink-0 flex-col-reverse gap-3 border-t border-slate-100 px-5 py-4 pb-safe sm:flex-row sm:justify-end sm:px-8">
                             <button
                                 type="button"
                                 onClick={onClose}
