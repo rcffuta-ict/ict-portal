@@ -8,23 +8,45 @@ import { canManageEvents, eventAccessFor, NO_EVENT_ACCESS, type EventAccess } fr
 import { recogniseEventMember } from "@/lib/event-member";
 import { getSessionProfileId } from "@/lib/auth/session";
 import { getRegistrationConfig } from "@/lib/event-utils";
+import { LEVEL_SCOPE_TOKENS } from "@/lib/modules";
 
 // Who may create and edit events: the System Admin (src/lib/event-access.ts). This used
 // to take an `email` argument from the caller and ask whether that address belonged to
 // an admin — so anyone could call it with an admin's address and get through. Identity
 // comes from the session cookie, never from the request body.
 
-/** A unit assigned to an event must exist; store its slug or nothing. */
-async function checkedConfig(config: any): Promise<{ config: any } | { error: string }> {
+/**
+ * An organizer assigned to an event (unit OR level, never both) must exist;
+ * store its identifier or strip both keys cleanly.
+ */
+async function checkedConfig(
+    config: Record<string, unknown> | null | undefined,
+): Promise<{ config: Record<string, unknown> } | { error: string }> {
     const unit = typeof config?.unit === "string" ? config.unit.trim() : "";
-    if (!unit) {
-        const rest = { ...(config ?? {}) };
-        delete rest.unit;
-        return { config: rest };
+    const level = typeof config?.level === "string" ? config.level.trim().toLowerCase() : "";
+
+    if (unit && level) {
+        return { error: "An event can be run by a unit or a level, not both." };
     }
-    const { data } = await db.from("units").select("slug").eq("slug", unit).maybeSingle();
-    if (!data) return { error: "That unit doesn't exist." };
-    return { config: { ...config, unit } };
+
+    const rest = { ...(config ?? {}) };
+    delete rest.unit;
+    delete rest.level;
+
+    if (unit) {
+        const { data } = await db.from("units").select("slug").eq("slug", unit).maybeSingle();
+        if (!data) return { error: "That unit doesn't exist." };
+        return { config: { ...rest, unit } };
+    }
+
+    if (level) {
+        if (!(LEVEL_SCOPE_TOKENS as readonly string[]).includes(level)) {
+            return { error: "That level doesn't exist." };
+        }
+        return { config: { ...rest, level } };
+    }
+
+    return { config: rest };
 }
 
 /** What the current viewer may do on the events screens — drives buttons only. */

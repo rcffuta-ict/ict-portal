@@ -19,11 +19,14 @@ import {
     EventConfig,
     EventRecord,
     fromDateTimeLocalValue,
+    getEventLevelScope,
     getEventLocation,
     getEventUnitSlug,
     getRegistrationConfig,
     toDateTimeLocalValue,
 } from "@/lib/event-utils";
+import { LEVEL_SCOPE_TOKENS } from "@/lib/modules";
+import { LEVEL_SCOPE_LABELS } from "@/lib/privileges";
 
 interface EventModalProps {
     isOpen: boolean;
@@ -40,8 +43,11 @@ interface EventFormData {
     venue: string;
     address: string;
     mapUrl: string;
-    /** Slug of the unit running the event ("" = none). Its leadership gets the console. */
-    unit: string;
+    /**
+     * Organizer running the event: "" (central only), "unit:<slug>", or "level:<token>".
+     * Mutually exclusive — an event has at most one organizer.
+     */
+    organizer: string;
     is_active: boolean;
     is_recurring: boolean;
     is_exclusive: boolean;
@@ -72,7 +78,7 @@ const EMPTY_FORM: EventFormData = {
     venue: "",
     address: "",
     mapUrl: "",
-    unit: "",
+    organizer: "",
     is_active: true,
     is_recurring: false,
     is_exclusive: false,
@@ -165,6 +171,8 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
 
         const regConfig = getRegistrationConfig(event.config);
         const location = getEventLocation(event.config);
+        const unitSlug = getEventUnitSlug(event.config);
+        const levelScope = getEventLevelScope(event.config);
 
         reset({
             title: event.title,
@@ -175,7 +183,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
             venue: location?.venue || "",
             address: location?.address || "",
             mapUrl: location?.mapUrl || "",
-            unit: getEventUnitSlug(event.config) ?? "",
+            organizer: unitSlug ? `unit:${unitSlug}` : levelScope ? `level:${levelScope}` : "",
             is_active: event.is_active,
             is_recurring: !!event.is_recurring,
             is_exclusive: !!event.is_exclusive,
@@ -189,6 +197,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
         });
     }, [isOpen, event, reset]);
 
+    const organizer = watch("organizer");
     const isRecurring = watch("is_recurring");
     const isExclusive = watch("is_exclusive");
     const requiresRegistration = watch("requires_registration");
@@ -218,8 +227,17 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                 },
             };
 
-            // The server checks the unit exists; "" clears the assignment.
-            config.unit = data.unit || null;
+            // The server validates the organizer; unit and level are mutually exclusive.
+            if (data.organizer.startsWith("unit:")) {
+                config.unit = data.organizer.slice(5);
+                config.level = null;
+            } else if (data.organizer.startsWith("level:")) {
+                config.level = data.organizer.slice(6);
+                config.unit = null;
+            } else {
+                config.unit = null;
+                config.level = null;
+            }
 
             if (data.venue.trim()) {
                 config.location = {
@@ -418,21 +436,41 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
 
                             {/* Who runs it */}
                             <section className="space-y-2 border-t border-slate-100 pt-6">
-                                <label className={labelClass} htmlFor="event-unit">
+                                <label className={labelClass} htmlFor="event-organizer">
                                     Run by
                                 </label>
-                                <select id="event-unit" {...register("unit")} className={fieldClass}>
-                                    <option value="">No unit — central leadership only</option>
-                                    {units.map((u) => (
-                                        <option key={u.slug} value={u.slug}>
-                                            {u.name}
-                                        </option>
-                                    ))}
+                                <select
+                                    id="event-organizer"
+                                    value={organizer}
+                                    onChange={(e) =>
+                                        setValue("organizer", e.target.value, { shouldDirty: true })
+                                    }
+                                    className={fieldClass}
+                                >
+                                    <option value="">No unit or level — central leadership only</option>
+                                    {units.length > 0 && (
+                                        <optgroup label="Units & teams">
+                                            {units.map((u) => (
+                                                <option key={u.slug} value={`unit:${u.slug}`}>
+                                                    {u.name}
+                                                </option>
+                                            ))}
+                                        </optgroup>
+                                    )}
+                                    <optgroup label="Levels">
+                                        {LEVEL_SCOPE_TOKENS.map((token) => (
+                                            <option key={token} value={`level:${token}`}>
+                                                {LEVEL_SCOPE_LABELS[token] ?? token}
+                                            </option>
+                                        ))}
+                                    </optgroup>
                                 </select>
                                 <p className="text-xs leading-relaxed text-slate-500">
-                                    The unit&rsquo;s Executive and assistants get this event&rsquo;s
-                                    admin console — registrants, questions and door check-in —
-                                    alongside the System Admin and the VPs. The President can view it.
+                                    The assigned unit&rsquo;s Executive and assistants &mdash; or
+                                    that level&rsquo;s Coordinators (plus 500 Level Coordinators)
+                                    &mdash; get this event&rsquo;s admin console &mdash;
+                                    registrants, questions and door check-in &mdash; alongside the
+                                    System Admin and the VPs. The President can view it.
                                 </p>
                             </section>
 
