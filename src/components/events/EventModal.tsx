@@ -19,11 +19,14 @@ import {
     EventConfig,
     EventRecord,
     fromDateTimeLocalValue,
+    getEventLevelScope,
     getEventLocation,
     getEventUnitSlug,
     getRegistrationConfig,
     toDateTimeLocalValue,
 } from "@/lib/event-utils";
+import { LEVEL_SCOPE_TOKENS } from "@/lib/modules";
+import { LEVEL_SCOPE_LABELS } from "@/lib/privileges";
 
 interface EventModalProps {
     isOpen: boolean;
@@ -40,8 +43,11 @@ interface EventFormData {
     venue: string;
     address: string;
     mapUrl: string;
-    /** Slug of the unit running the event ("" = none). Its leadership gets the console. */
-    unit: string;
+    /**
+     * Organizer running the event: "" (central only), "unit:<slug>", or "level:<token>".
+     * Mutually exclusive — an event has at most one organizer.
+     */
+    organizer: string;
     is_active: boolean;
     is_recurring: boolean;
     is_exclusive: boolean;
@@ -72,12 +78,12 @@ const EMPTY_FORM: EventFormData = {
     venue: "",
     address: "",
     mapUrl: "",
-    unit: "",
+    organizer: "",
     is_active: true,
     is_recurring: false,
     is_exclusive: false,
     requires_registration: false,
-    reg_fields: ["firstName", "lastName", "email"],
+    reg_fields: ["firstName", "lastName", "email", "phone"],
     reg_allow_guest: true,
     reg_allow_alumni: true,
     reg_allow_students: true,
@@ -94,8 +100,8 @@ function Toggle({
     ...rest
 }: React.InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
     return (
-        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-rcf-navy/30">
-            <input type="checkbox" className="peer sr-only" {...rest} />
+        <label className="relative flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-rcf-navy/30">
+            <input type="checkbox" className="peer sr-only top-1/2 left-4" {...rest} />
             <span className="relative h-6 w-11 shrink-0 rounded-full bg-slate-200 transition-colors after:absolute after:top-1 after:left-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-rcf-navy peer-checked:after:translate-x-5 peer-focus-visible:ring-4 peer-focus-visible:ring-rcf-navy/20" />
             <span className="min-w-0">
                 <span className="block text-sm font-semibold text-slate-900">{label}</span>
@@ -165,6 +171,8 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
 
         const regConfig = getRegistrationConfig(event.config);
         const location = getEventLocation(event.config);
+        const unitSlug = getEventUnitSlug(event.config);
+        const levelScope = getEventLevelScope(event.config);
 
         reset({
             title: event.title,
@@ -175,26 +183,35 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
             venue: location?.venue || "",
             address: location?.address || "",
             mapUrl: location?.mapUrl || "",
-            unit: getEventUnitSlug(event.config) ?? "",
+            organizer: unitSlug ? `unit:${unitSlug}` : levelScope ? `level:${levelScope}` : "",
             is_active: event.is_active,
             is_recurring: !!event.is_recurring,
             is_exclusive: !!event.is_exclusive,
             requires_registration: regConfig.enabled,
             reg_fields: regConfig.fields.length
-                ? regConfig.fields
-                : ["firstName", "lastName", "email"],
+                ? Array.from(
+                    new Set([
+                        ...regConfig.fields,
+                        ...(event.is_exclusive ? [] : ["phone"]),
+                    ]),
+                )
+                : ["firstName", "lastName", "email", "phone"],
             reg_allow_guest: regConfig.allowGuest ?? true,
             reg_allow_alumni: regConfig.allowAlumni ?? true,
             reg_allow_students: regConfig.allowStudents ?? true,
         });
     }, [isOpen, event, reset]);
 
+    const organizer = watch("organizer");
     const isRecurring = watch("is_recurring");
     const isExclusive = watch("is_exclusive");
     const requiresRegistration = watch("requires_registration");
     const selectedFields = watch("reg_fields") || [];
 
+    const isFieldLocked = (fieldId: string) => !isExclusive && fieldId === "phone";
+
     const handleFieldToggle = (fieldId: string) => {
+        if (isFieldLocked(fieldId)) return;
         const next = selectedFields.includes(fieldId)
             ? selectedFields.filter((f) => f !== fieldId)
             : [...selectedFields, fieldId];
@@ -207,19 +224,31 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
 
         try {
             const existingConfig = (event?.config as EventConfig | null) || {};
+            const regFields = !data.is_exclusive && !data.reg_fields.includes("phone")
+                ? [...data.reg_fields, "phone"]
+                : data.reg_fields;
             const config: EventConfig = {
                 ...existingConfig,
                 registration: {
                     enabled: data.requires_registration,
-                    fields: data.reg_fields,
+                    fields: regFields,
                     allowGuest: data.reg_allow_guest,
                     allowAlumni: data.reg_allow_alumni,
                     allowStudents: data.reg_allow_students,
                 },
             };
 
-            // The server checks the unit exists; "" clears the assignment.
-            config.unit = data.unit || null;
+            // The server validates the organizer; unit and level are mutually exclusive.
+            if (data.organizer.startsWith("unit:")) {
+                config.unit = data.organizer.slice(5);
+                config.level = null;
+            } else if (data.organizer.startsWith("level:")) {
+                config.level = data.organizer.slice(6);
+                config.unit = null;
+            } else {
+                config.unit = null;
+                config.level = null;
+            }
 
             if (data.venue.trim()) {
                 config.location = {
@@ -282,9 +311,9 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                         role="dialog"
                         aria-modal="true"
                         aria-labelledby="event-modal-title"
-                        className="max-h-modal relative flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
+                        className="max-h-modal relative flex w-full max-w-2xl flex-col overflow-clip rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
                     >
-                        <header className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:px-8">
+                        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:px-8">
                             <div>
                                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                                     Admin console
@@ -311,7 +340,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                             // min-h-0 lets the form shrink so IT scrolls instead of
                             // pushing the footer off; overscroll-contain stops a fling at
                             // the end of the form from scrolling the page behind.
-                            className="min-h-0 flex-1 space-y-8 overflow-y-auto overscroll-contain px-5 py-6 sm:px-8"
+                            className="relative min-h-0 flex-1 space-y-8 overflow-y-auto overscroll-contain px-5 py-6 sm:px-8"
                         >
                             {error && (
                                 <div className="flex items-start gap-3 rounded-2xl border border-red-100 bg-red-50 p-4">
@@ -418,21 +447,41 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
 
                             {/* Who runs it */}
                             <section className="space-y-2 border-t border-slate-100 pt-6">
-                                <label className={labelClass} htmlFor="event-unit">
+                                <label className={labelClass} htmlFor="event-organizer">
                                     Run by
                                 </label>
-                                <select id="event-unit" {...register("unit")} className={fieldClass}>
-                                    <option value="">No unit — central leadership only</option>
-                                    {units.map((u) => (
-                                        <option key={u.slug} value={u.slug}>
-                                            {u.name}
-                                        </option>
-                                    ))}
+                                <select
+                                    id="event-organizer"
+                                    value={organizer}
+                                    onChange={(e) =>
+                                        setValue("organizer", e.target.value, { shouldDirty: true })
+                                    }
+                                    className={fieldClass}
+                                >
+                                    <option value="">No unit or level — central leadership only</option>
+                                    {units.length > 0 && (
+                                        <optgroup label="Units & teams">
+                                            {units.map((u) => (
+                                                <option key={u.slug} value={`unit:${u.slug}`}>
+                                                    {u.name}
+                                                </option>
+                                            ))}
+                                        </optgroup>
+                                    )}
+                                    <optgroup label="Levels">
+                                        {LEVEL_SCOPE_TOKENS.map((token) => (
+                                            <option key={token} value={`level:${token}`}>
+                                                {LEVEL_SCOPE_LABELS[token] ?? token}
+                                            </option>
+                                        ))}
+                                    </optgroup>
                                 </select>
                                 <p className="text-xs leading-relaxed text-slate-500">
-                                    The unit&rsquo;s Executive and assistants get this event&rsquo;s
-                                    admin console — registrants, questions and door check-in —
-                                    alongside the System Admin and the VPs. The President can view it.
+                                    The assigned unit&rsquo;s Executive and assistants &mdash; or
+                                    that level&rsquo;s Coordinators (plus 500 Level Coordinators)
+                                    &mdash; get this event&rsquo;s admin console &mdash;
+                                    registrants, questions and door check-in &mdash; alongside the
+                                    System Admin and the VPs. The President can view it.
                                 </p>
                             </section>
 
@@ -542,18 +591,25 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                                             </div>
                                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                                                 {PROFILE_FIELDS.map((field) => {
-                                                    const isSelected = selectedFields.includes(field.id);
+                                                    const locked = isFieldLocked(field.id);
+                                                    const isSelected = locked || selectedFields.includes(field.id);
                                                     return (
                                                         <button
                                                             key={field.id}
                                                             type="button"
                                                             aria-pressed={isSelected}
+                                                            disabled={locked}
+                                                            title={
+                                                                locked
+                                                                    ? "Required for people not on the fellowship database"
+                                                                    : undefined
+                                                            }
                                                             onClick={() => handleFieldToggle(field.id)}
                                                             className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
                                                                 isSelected
                                                                     ? "border-rcf-navy bg-white text-rcf-navy"
                                                                     : "border-slate-200 bg-white text-slate-500 hover:border-slate-300"
-                                                            }`}
+                                                            } ${locked ? "cursor-default" : ""}`}
                                                         >
                                                             <span
                                                                 className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
@@ -566,13 +622,26 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                                                                     <Check className="h-3 w-3 text-white" />
                                                                 )}
                                                             </span>
-                                                            <span className="truncate text-xs font-semibold">
+                                                            <span className="min-w-0 flex-1 truncate text-xs font-semibold">
                                                                 {field.label}
                                                             </span>
+                                                            {locked && (
+                                                                <Lock
+                                                                    className="h-3 w-3 shrink-0 text-slate-400"
+                                                                    aria-label="Required"
+                                                                />
+                                                            )}
                                                         </button>
                                                     );
                                                 })}
                                             </div>
+                                            {!isExclusive && (
+                                                <p className="text-xs text-slate-500">
+                                                    Phone number is always required when collecting
+                                                    details from people not on the fellowship
+                                                    database.
+                                                </p>
+                                            )}
                                             {selectedFields.includes("level") && (
                                                 <p className="text-xs text-slate-500">
                                                     Level is collected, so the admin console will show a
@@ -608,7 +677,7 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                             </section>
                         </form>
 
-                        <footer className="flex flex-col-reverse gap-3 border-t border-slate-100 px-5 py-4 pb-safe sm:flex-row sm:justify-end sm:px-8">
+                        <footer className="flex shrink-0 flex-col-reverse gap-3 border-t border-slate-100 px-5 py-4 pb-safe sm:flex-row sm:justify-end sm:px-8">
                             <button
                                 type="button"
                                 onClick={onClose}

@@ -35,6 +35,12 @@ export interface EventConfig {
      * System Admin, the VPs and the President. See src/lib/event-access.ts.
      */
     unit?: string | null;
+    /**
+     * The level running the event, by its scope token (`pds-uabs`, `100`..`500`). Its
+     * Level Coordinators (plus 500 Level Coordinators, who hold `LEVEL:all`) get the
+     * event's admin console. Mutually exclusive with `unit`.
+     */
+    level?: string | null;
     [key: string]: unknown;
 }
 
@@ -71,6 +77,12 @@ export function getRegistrationConfig(
 /** The slug of the unit running the event, or null when none is assigned. */
 export function getEventUnitSlug(config: Record<string, unknown> | null | undefined): string | null {
     const raw = (config as EventConfig | null | undefined)?.unit;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+/** The scope token of the level running the event, or null when none is assigned. */
+export function getEventLevelScope(config: Record<string, unknown> | null | undefined): string | null {
+    const raw = (config as EventConfig | null | undefined)?.level;
     return typeof raw === "string" && raw.trim() ? raw.trim() : null;
 }
 
