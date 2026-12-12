@@ -307,19 +307,30 @@ export async function registerForEvent(data: {
                 return { success: false, error: "Enter your first and last name." };
             }
 
+            const sessionProfileId = await getSessionProfileId();
+            const phone = data.phone_number?.trim() || "";
+            if (!sessionProfileId) {
+                if (!phone) {
+                    return { success: false, error: "Enter your phone number." };
+                }
+                if (!/^[0-9+\-\s()]{7,20}$/.test(phone)) {
+                    return { success: false, error: "Enter a valid phone number." };
+                }
+            }
+
             row = {
                 first_name: data.first_name.trim(),
                 last_name: data.last_name.trim(),
                 email: data.email?.trim() || null,
-                phone_number: data.phone_number?.trim() || null,
+                phone_number: phone || null,
                 // event_registrations.gender has NO check constraint, so whatever arrives is
                 // what gets stored and every reader downstream has to cope. Normalise here.
                 gender: parseGender(data.gender),
-                level: data.level,
-                department: data.department,
-                matric_number: data.matric_number,
+                level: data.level?.trim() || null,
+                department: data.department?.trim() || null,
+                matric_number: data.matric_number?.trim() || null,
                 // A member only if a real session says so — not because the form claimed it.
-                is_rcf_member: !!(await getSessionProfileId()),
+                is_rcf_member: !!sessionProfileId,
             };
         }
 

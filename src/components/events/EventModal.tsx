@@ -83,7 +83,7 @@ const EMPTY_FORM: EventFormData = {
     is_recurring: false,
     is_exclusive: false,
     requires_registration: false,
-    reg_fields: ["firstName", "lastName", "email"],
+    reg_fields: ["firstName", "lastName", "email", "phone"],
     reg_allow_guest: true,
     reg_allow_alumni: true,
     reg_allow_students: true,
@@ -189,8 +189,13 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
             is_exclusive: !!event.is_exclusive,
             requires_registration: regConfig.enabled,
             reg_fields: regConfig.fields.length
-                ? regConfig.fields
-                : ["firstName", "lastName", "email"],
+                ? Array.from(
+                    new Set([
+                        ...regConfig.fields,
+                        ...(event.is_exclusive ? [] : ["phone"]),
+                    ]),
+                )
+                : ["firstName", "lastName", "email", "phone"],
             reg_allow_guest: regConfig.allowGuest ?? true,
             reg_allow_alumni: regConfig.allowAlumni ?? true,
             reg_allow_students: regConfig.allowStudents ?? true,
@@ -203,7 +208,10 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
     const requiresRegistration = watch("requires_registration");
     const selectedFields = watch("reg_fields") || [];
 
+    const isFieldLocked = (fieldId: string) => !isExclusive && fieldId === "phone";
+
     const handleFieldToggle = (fieldId: string) => {
+        if (isFieldLocked(fieldId)) return;
         const next = selectedFields.includes(fieldId)
             ? selectedFields.filter((f) => f !== fieldId)
             : [...selectedFields, fieldId];
@@ -216,11 +224,14 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
 
         try {
             const existingConfig = (event?.config as EventConfig | null) || {};
+            const regFields = !data.is_exclusive && !data.reg_fields.includes("phone")
+                ? [...data.reg_fields, "phone"]
+                : data.reg_fields;
             const config: EventConfig = {
                 ...existingConfig,
                 registration: {
                     enabled: data.requires_registration,
-                    fields: data.reg_fields,
+                    fields: regFields,
                     allowGuest: data.reg_allow_guest,
                     allowAlumni: data.reg_allow_alumni,
                     allowStudents: data.reg_allow_students,
@@ -580,18 +591,25 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                                             </div>
                                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                                                 {PROFILE_FIELDS.map((field) => {
-                                                    const isSelected = selectedFields.includes(field.id);
+                                                    const locked = isFieldLocked(field.id);
+                                                    const isSelected = locked || selectedFields.includes(field.id);
                                                     return (
                                                         <button
                                                             key={field.id}
                                                             type="button"
                                                             aria-pressed={isSelected}
+                                                            disabled={locked}
+                                                            title={
+                                                                locked
+                                                                    ? "Required for people not on the fellowship database"
+                                                                    : undefined
+                                                            }
                                                             onClick={() => handleFieldToggle(field.id)}
                                                             className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
                                                                 isSelected
                                                                     ? "border-rcf-navy bg-white text-rcf-navy"
                                                                     : "border-slate-200 bg-white text-slate-500 hover:border-slate-300"
-                                                            }`}
+                                                            } ${locked ? "cursor-default" : ""}`}
                                                         >
                                                             <span
                                                                 className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
@@ -604,13 +622,26 @@ export function EventModal({ isOpen, onClose, onSuccess, event }: EventModalProp
                                                                     <Check className="h-3 w-3 text-white" />
                                                                 )}
                                                             </span>
-                                                            <span className="truncate text-xs font-semibold">
+                                                            <span className="min-w-0 flex-1 truncate text-xs font-semibold">
                                                                 {field.label}
                                                             </span>
+                                                            {locked && (
+                                                                <Lock
+                                                                    className="h-3 w-3 shrink-0 text-slate-400"
+                                                                    aria-label="Required"
+                                                                />
+                                                            )}
                                                         </button>
                                                     );
                                                 })}
                                             </div>
+                                            {!isExclusive && (
+                                                <p className="text-xs text-slate-500">
+                                                    Phone number is always required when collecting
+                                                    details from people not on the fellowship
+                                                    database.
+                                                </p>
+                                            )}
                                             {selectedFields.includes("level") && (
                                                 <p className="text-xs text-slate-500">
                                                     Level is collected, so the admin console will show a

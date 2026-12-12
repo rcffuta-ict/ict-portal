@@ -193,6 +193,15 @@ function RegistrationView({
     const [showLoginHint, setShowLoginHint] = useState(true);
 
     const regConfig = useMemo(() => getRegistrationConfig(event.config), [event.config]);
+    // People not on the database (unauthenticated on an open event) must always
+    // provide a phone number, even if the event was saved before this became default.
+    const effectiveFields = useMemo(
+        () =>
+            !event.is_exclusive && !isAuthenticated && !regConfig.fields.includes("phone")
+                ? [...regConfig.fields, "phone"]
+                : regConfig.fields,
+        [event.is_exclusive, isAuthenticated, regConfig.fields],
+    );
     const location = useMemo(() => getEventLocation(event.config), [event.config]);
     const eventDate = useMemo(() => parseEventDate(event.date), [event.date]);
     const levels = useMemo(() => levelOptionsFor(regConfig), [regConfig]);
@@ -217,7 +226,7 @@ function RegistrationView({
         reset,
         formState: { errors, isSubmitting },
     } = useForm<FormValues>({
-        resolver: zodResolver(buildSchema(regConfig.fields, testEmailDomain)) as Resolver<FormValues>,
+        resolver: zodResolver(buildSchema(effectiveFields, testEmailDomain)) as Resolver<FormValues>,
         defaultValues,
     });
 
@@ -226,7 +235,7 @@ function RegistrationView({
         reset(defaultValues);
     }, [defaultValues, reset]);
 
-    const collects = (field: FieldName) => regConfig.fields.includes(field);
+    const collects = (field: FieldName) => effectiveFields.includes(field);
 
     /** The ticket shows the name the SERVER registered (the roster's, for members-only). */
     const onRegistered = (data: unknown, typedName: string) => {
