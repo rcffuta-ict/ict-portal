@@ -15,6 +15,7 @@ import {
     LayoutDashboard,
     Lock,
     MapPin,
+    Pencil,
     Repeat,
     Ticket,
     Users,
@@ -32,6 +33,7 @@ import {
     formatEventDate,
     formatEventTime,
     getEventLocation,
+    getEventRegistrationWindowState,
     getRegistrationConfig,
     isEventToday,
     isEventUpcoming,
@@ -76,14 +78,18 @@ export default function EventDetailsPage() {
     const [timeLeft, setTimeLeft] = useState<Countdown | null>(null);
 
     // Asked of the server, not guessed from the profile: the console is open to the
-    // System Admin, the VPs, the President and the unit running this event.
+    // System Admin, the VPs, the President, assigned unit/level organizers, and chosen
+    // Event Admins.
     const [isAdmin, setIsAdmin] = useState(false);
+    const [canEditForm, setCanEditForm] = useState(false);
     useEffect(() => {
         if (!user) return;
         let cancelled = false;
         getMyEventAccessAction(slug)
             .then((a) => {
-                if (!cancelled) setIsAdmin(a.read);
+                if (cancelled) return;
+                setIsAdmin(a.read);
+                setCanEditForm(a.editForm || a.manage);
             })
             .catch(() => {});
         return () => {
@@ -127,7 +133,8 @@ export default function EventDetailsPage() {
 
     const isUpcoming = isEventUpcoming(eventDate);
     const isToday = isEventToday(eventDate);
-    const canRegister = !!event?.is_active && isUpcoming && regConfig.enabled;
+    const regWindow = getEventRegistrationWindowState(regConfig);
+    const canRegister = !!event?.is_active && isUpcoming && regConfig.enabled && regWindow === "open";
 
     // Countdown ticks only while there is something left to count down to.
     useEffect(() => {
@@ -200,15 +207,26 @@ export default function EventDetailsPage() {
                         Events
                     </Link>
 
-                    {isAdmin && (
-                        <Link
-                            href={`/events/${slug}/admin`}
-                            className="inline-flex items-center gap-2 rounded-xl bg-rcf-navy/5 px-3 py-1.5 text-sm font-semibold text-rcf-navy transition-colors hover:bg-rcf-navy/10"
-                        >
-                            <LayoutDashboard className="h-4 w-4" />
-                            <span className="hidden sm:inline">Admin console</span>
-                        </Link>
-                    )}
+                    <div className="flex items-center gap-2">
+                        {canEditForm && (
+                            <Link
+                                href={`/events/${slug}/edit`}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 transition-colors hover:border-rcf-navy/30 hover:text-rcf-navy"
+                            >
+                                <Pencil className="h-4 w-4" />
+                                <span className="hidden sm:inline">Edit event</span>
+                            </Link>
+                        )}
+                        {isAdmin && (
+                            <Link
+                                href={`/events/${slug}/admin`}
+                                className="inline-flex items-center gap-2 rounded-xl bg-rcf-navy/5 px-3 py-1.5 text-sm font-semibold text-rcf-navy transition-colors hover:bg-rcf-navy/10"
+                            >
+                                <LayoutDashboard className="h-4 w-4" />
+                                <span className="hidden sm:inline">Admin console</span>
+                            </Link>
+                        )}
+                    </div>
                 </div>
             </div>
 

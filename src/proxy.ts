@@ -25,7 +25,10 @@ export async function proxy(request: NextRequest) {
   // Unit's round token, and its actions check the token and who the member is.
   const publicRoutes = ['/', '/profile', '/academics', '/about', '/lo-app', '/events']
   const isPublicRoute = publicRoutes.includes(pathname) ||
-                       (pathname.startsWith('/events/') && !pathname.endsWith('/admin')) ||
+                       (pathname.startsWith('/events/')
+                           && pathname !== '/events/new'
+                           && !pathname.endsWith('/admin')
+                           && !pathname.endsWith('/edit')) ||
                        // Lo! is a login-free app, and a shared testimony link must open
                        // for someone with no account at all. What each page shows is
                        // still decided by the server actions, not here.

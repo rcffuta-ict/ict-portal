@@ -1,18 +1,15 @@
 /**
  * Who may do what with an event. Server-only: reads the session.
  *
- *   CREATE / EDIT an event  — the System Admin only.
- *   OPEN its admin console  — the System Admin, both Vice Presidents (the CENTRAL tag),
- *                             the President, the leadership of the unit the event is
- *                             assigned to (EXCO:<unit>), or the Level Coordinators of the
- *                             level the event is assigned to (LEVEL:<scope> or LEVEL:all).
- *   ACT in the console      — the same people minus the President, who views only.
- *                             Today that means door check-in.
- *
- * One place, because the same question used to be answered by a client-side role
- * heuristic in three pages and a bare ADMIN check on the server — which let the
- * President check people in and could never have admitted a unit's own leaders.
+ *   CREATE / ASSIGN       — the System Admin only (create events, change slug, assign unit/level/event_admins).
+ *   OPEN its console      — the System Admin, both Vice Presidents (CENTRAL), the President,
+ *                           the assigned unit's leadership (EXCO:<unit>), the assigned level's
+ *                           Coordinators (LEVEL:<scope> or LEVEL:all), or chosen Event Admins
+ *                           (`event_admins` for this event, active tenure leaders with active login).
+ *   EDIT DETAILS / FORM   — everyone above minus the President, who views only.
+ *   ACT (door check-in)   — everyone above minus the President.
  */
+import { db } from "@/lib/db";
 import { getCurrentContext } from "@/lib/access-control";
 import type { ProfileContext } from "@/lib/auth/profile-context";
 import { getEventLevelScope, getEventUnitSlug } from "@/lib/event-utils";
@@ -22,11 +19,18 @@ export interface EventAccess {
     read: boolean;
     /** May act in it (check-in). Never the President. */
     write: boolean;
-    /** May create and edit events (the System Admin). */
+    /** May edit event details and registration form (/events/[slug]/edit). Never the President. */
+    editForm: boolean;
+    /** May create events, change slug, and assign organizers/event admins (System Admin). */
     manage: boolean;
 }
 
-export const NO_EVENT_ACCESS: EventAccess = { read: false, write: false, manage: false };
+export const NO_EVENT_ACCESS: EventAccess = {
+    read: false,
+    write: false,
+    editForm: false,
+    manage: false,
+};
 
 function holds(ctx: ProfileContext, tag: string, scope?: string): boolean {
     return (ctx.leadership ?? []).some((l) =>
@@ -52,24 +56,57 @@ function holdsLevel(ctx: ProfileContext, levelScope: string): boolean {
     );
 }
 
-/** Access for the current session to an event with this `config`. */
+/**
+ * Chosen per-event admins (`event_admins`): only active-tenure leaders who currently
+ * hold an active `profile_login` count, mirroring `isActiveLoAdmin` in src/lib/lo-admin.ts.
+ */
+async function isActiveEventAdmin(ctx: ProfileContext, eventId: string): Promise<boolean> {
+    if (!ctx.leadership.length) return false;
+
+    const [grant, login] = await Promise.all([
+        db
+            .from("event_admins")
+            .select("id")
+            .eq("event_id", eventId)
+            .eq("profile_id", ctx.profile.id)
+            .is("revoked_at", null)
+            .maybeSingle(),
+        db
+            .from("profile_login")
+            .select("id")
+            .eq("profile_id", ctx.profile.id)
+            .eq("is_active", true)
+            .maybeSingle(),
+    ]);
+
+    if (grant.error) console.error("event_admins lookup failed:", grant.error.message);
+    return !!grant.data && !!login.data;
+}
+
+/** Access for the current session to an event with this `config` (and optional `eventId`). */
 export async function eventAccessFor(
     config: Record<string, unknown> | null | undefined,
+    eventId?: string | null,
 ): Promise<EventAccess & { ctx: ProfileContext | null }> {
     const ctx = await getCurrentContext();
     if (!ctx) return { ...NO_EVENT_ACCESS, ctx: null };
 
     const unit = getEventUnitSlug(config);
     const level = getEventLevelScope(config);
-    const read = ctx.isSysAdmin
+    let read = ctx.isSysAdmin
         || ctx.isPresident
         || holds(ctx, "CENTRAL")
         || (!!unit && holds(ctx, "EXCO", unit))
         || (!!level && holdsLevel(ctx, level));
 
+    if (!read && eventId) {
+        read = await isActiveEventAdmin(ctx, eventId);
+    }
+
     return {
         read,
         write: read && !ctx.isPresident,
+        editForm: read && !ctx.isPresident,
         manage: ctx.isSysAdmin && !ctx.isPresident,
         ctx,
     };
