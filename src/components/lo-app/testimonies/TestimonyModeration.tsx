@@ -6,12 +6,12 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import {
     BookOpen,
     Calendar,
-    Check,
     CheckCircle2,
     ChevronDown,
     Clock,
-    Copy,
+    Download,
     EyeOff,
+    FileText,
     Filter,
     Loader2,
     PencilLine,
@@ -24,6 +24,7 @@ import {
 import { FilterDropdown, type FilterDropdownOption } from "./FilterDropdown";
 import {
     editTestimonyAction,
+    exportTestimoniesBulkAction,
     getGuestPostLimitSetting,
     getTestimoniesForReview,
     getTestimonyCycleCounts,
@@ -35,6 +36,7 @@ import {
     type ReviewFilter,
 } from "@/app/lo-app/testimonies/actions";
 import { PulpitView } from "./PulpitView";
+import { exportTestimoniesFile, type TestimonyExportFormat } from "@/lib/testimony-export";
 import {
     computeTestimonyCycles,
     DEFAULT_CYCLE_SETTINGS,
@@ -103,6 +105,7 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
     const [canModerate, setCanModerate] = useState(false);
     const [busyId, setBusyId] = useState<string | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
+    const [exportingMode, setExportingMode] = useState<TestimonyExportFormat | null>(null);
 
     const cycles = useMemo(() => computeTestimonyCycles(new Date(), cycleSettings), [cycleSettings]);
 
@@ -269,21 +272,27 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
         }
     };
 
-    const handleCopyAll = () => {
-        const publishedItems = items.filter((t) => t.status === "approved");
-        if (publishedItems.length === 0) {
-            onNotify?.("error", "No published testimonies to copy");
-            return;
+    const handleBulkExport = async (mode: TestimonyExportFormat) => {
+        if (exportingMode) return;
+        setExportingMode(mode);
+        try {
+            const res = await exportTestimoniesBulkAction({ cycle, filter });
+            if (!res.success) {
+                onNotify?.("error", res.error || "Couldn't export testimonies");
+                return;
+            }
+            if (res.data.length === 0) {
+                onNotify?.("error", "No testimonies match the current filter and cycle");
+                return;
+            }
+            const activeCycleInfo = cycles.allCycles.find((c) => c.id === cycle);
+            await exportTestimoniesFile(mode, res.data, activeCycleInfo, true);
+            onNotify?.("success", `Exported ${res.data.length} testimonies (.${mode})`);
+        } catch {
+            onNotify?.("error", "Couldn't export testimonies. Please try again.");
+        } finally {
+            setExportingMode(null);
         }
-        const text = publishedItems
-            .map((t, idx) => {
-                const author = t.isAnonymous ? "Anonymous" : t.authorName;
-                const scripture = t.scriptureReference ? ` (${t.scriptureReference})` : "";
-                return `*${idx + 1}. ${t.title}*${scripture}\n_By: ${author}_\n\n${t.body}\n`;
-            })
-            .join("\n--------------------\n\n");
-        navigator.clipboard.writeText(text);
-        onNotify?.("success", "Copied testimonies to clipboard!");
     };
 
     return (
@@ -332,7 +341,33 @@ export function TestimonyModeration({ onNotify, onQueueChanged }: TestimonyModer
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        disabled={!!exportingMode}
+                        onClick={() => void handleBulkExport("txt")}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-rcf-navy disabled:opacity-60"
+                    >
+                        {exportingMode === "txt" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                        ) : (
+                            <FileText className="h-3.5 w-3.5" />
+                        )}
+                        <span>Script (.txt)</span>
+                    </button>
+                    <button
+                        type="button"
+                        disabled={!!exportingMode}
+                        onClick={() => void handleBulkExport("csv")}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-rcf-navy disabled:opacity-60"
+                    >
+                        {exportingMode === "csv" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                        ) : (
+                            <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>Excel (.csv)</span>
+                    </button>
                     {canModerate && (
                         <button
                             type="button"

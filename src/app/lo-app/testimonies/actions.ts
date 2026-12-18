@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
+import { fetchAll } from "@/lib/fetch-all";
 import { getLoAccess } from "@/lib/lo-admin";
 import { getLoMember, requireLoMember } from "@/lib/lo-member";
 import {
@@ -970,5 +971,86 @@ export async function updateGuestPostLimitAction(limit: number) {
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to update guest limit";
         return { success: false, error: message };
+    }
+}
+
+/**
+ * Bulk-fetch all matching testimonies (bypassing the 20-row page cap) so the
+ * General Secretary / Excos / Lo! moderators can copy or download a full
+ * reading pack (.txt or .csv) to share with altar readers.
+ *
+ * Non-moderators (e.g. Excos who are not Lo! admins) only ever receive
+ * `approved` testimonies with anonymous author names preserved.
+ */
+export async function exportTestimoniesBulkAction(options?: {
+    cycle?: TestimonyCycleId;
+    category?: TestimonyCategory | "all";
+    filter?: ReviewFilter;
+}): Promise<{ success: boolean; data: Testimony[]; error?: string }> {
+    try {
+        const [access, ctx] = await Promise.all([
+            getLoAccess(),
+            getCurrentContext().catch(() => null),
+        ]);
+
+        const isLeader = !!ctx && (
+            ctx.leadership.length > 0 ||
+            (ctx.roles?.length ?? 0) > 0 ||
+            ctx.isAdmin ||
+            ctx.isSysAdmin ||
+            ctx.isVpAdmin ||
+            ctx.isPresident
+        );
+
+        if (!access.canRead && !isLeader) {
+            return { success: false, data: [], error: "Only fellowship leaders can export testimonies in bulk." };
+        }
+
+        let cycleStart: string | null = null;
+        let cycleEnd: string | null = null;
+        if (options?.cycle && options.cycle !== "all") {
+            const settings = await getTestimonyCycleSettings();
+            const cycles = computeTestimonyCycles(new Date(), settings);
+            const target = cycles.allCycles.find((c) => c.id === options.cycle);
+            if (target) {
+                if (target.start) cycleStart = target.start.toISOString();
+                if (target.end) cycleEnd = target.end.toISOString();
+            }
+        }
+
+        const requestedFilter = options?.filter;
+        const rows = await fetchAll<TestimonyRow>((from, to) => {
+            let query = db
+                .from("testimonies")
+                .select(PUBLIC_COLUMNS)
+                .order("created_at", { ascending: false })
+                .range(from, to);
+
+            if (!access.canRead) {
+                query = query.eq("status", "approved");
+            } else if (requestedFilter === "featured") {
+                query = query.eq("is_featured", true);
+            } else if (requestedFilter && requestedFilter !== "all") {
+                query = query.eq("status", requestedFilter);
+            } else if (!requestedFilter) {
+                query = query.eq("status", "approved");
+            }
+
+            if (options?.category && options.category !== "all" && isCategory(options.category)) {
+                query = query.eq("category", options.category);
+            }
+            if (cycleStart) query = query.gt("created_at", cycleStart);
+            if (cycleEnd) query = query.lte("created_at", cycleEnd);
+
+            return query;
+        });
+
+        return {
+            success: true,
+            data: await present(rows, null, null, access.canRead),
+        };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to export testimonies";
+        return { success: false, data: [], error: message };
     }
 }
