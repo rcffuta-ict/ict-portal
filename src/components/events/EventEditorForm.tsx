@@ -101,8 +101,10 @@ const CUSTOM_FIELD_TYPES: { value: CustomFieldType; label: string }[] = [
 const fieldClass =
     "w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900 outline-none transition-all placeholder:text-slate-400 focus:border-rcf-navy focus:ring-4 focus:ring-rcf-navy/10";
 
-const smallFieldClass =
-    "w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 outline-none transition-all placeholder:text-slate-400 focus:border-rcf-navy focus:ring-4 focus:ring-rcf-navy/10";
+const smallFieldBase =
+    "rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 outline-none transition-all placeholder:text-slate-400 focus:border-rcf-navy focus:ring-4 focus:ring-rcf-navy/10";
+
+const smallFieldClass = `w-full ${smallFieldBase}`;
 
 const labelClass = "block text-xs font-semibold uppercase tracking-wide text-slate-500";
 
@@ -1296,7 +1298,7 @@ export function EventEditorForm({
                                                                                     )
                                                                                 }
                                                                                 placeholder={`Option ${optIdx + 1}`}
-                                                                                className={`${smallFieldClass} flex-1`}
+                                                                                className={`${smallFieldBase} min-w-0 flex-1`}
                                                                             />
                                                                             <input
                                                                                 type="number"
@@ -1313,7 +1315,7 @@ export function EventEditorForm({
                                                                                 }}
                                                                                 placeholder="Max"
                                                                                 aria-label="Maximum picks allowed"
-                                                                                className={`${smallFieldClass} w-24 shrink-0`}
+                                                                                className={`${smallFieldBase} w-20 shrink-0 sm:w-24`}
                                                                             />
                                                                             <button
                                                                                 type="button"
@@ -1322,7 +1324,7 @@ export function EventEditorForm({
                                                                                 }
                                                                                 disabled={(cf.options ?? []).length <= 1}
                                                                                 aria-label="Remove option"
-                                                                                className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                                                                                className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                                                                             >
                                                                                 <X className="h-4 w-4" />
                                                                             </button>
