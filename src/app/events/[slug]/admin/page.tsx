@@ -12,6 +12,7 @@ import {
     LayoutDashboard,
     Loader2,
     MessageSquare,
+    Pencil,
     RefreshCcw,
     Search,
     UserRound,
@@ -22,7 +23,13 @@ import {
 import { EventAdminStats, getEventAdminStats, getEventQuestions } from "./actions";
 import { CheckInPanel } from "./components/check-in-panel";
 import { downloadCsv } from "@/lib/csv";
-import { formatEventDateTime, levelLabel, parseEventDate } from "@/lib/event-utils";
+import {
+    formatEventDateTime,
+    getRegistrationConfig,
+    isOptionFieldType,
+    levelLabel,
+    parseEventDate,
+} from "@/lib/event-utils";
 
 type TabType = "overview" | "attendees" | "checkin" | "questions";
 
@@ -39,6 +46,13 @@ interface Registrant {
     is_rcf_member?: boolean | null;
     checked_in_at?: string | null;
     created_at: string;
+    custom_answers?: Record<string, unknown> | null;
+}
+
+function formatCustomAnswer(val: unknown): string {
+    if (val === null || val === undefined) return "";
+    if (Array.isArray(val)) return val.map(String).join(", ");
+    return String(val);
 }
 
 interface EventQuestion {
@@ -76,6 +90,7 @@ export default function EventAdminPage() {
     // Admin, the VPs, the President and the assigned unit's leadership. It returns null
     // for everyone else, which lands on the "not available" screen below.
     const canCheckIn = !!stats?.access.write;
+    const canEditForm = !!stats?.access.editForm || !!stats?.access.manage;
 
     const loadData = useCallback(async () => {
         setLoading(true);
@@ -109,6 +124,12 @@ export default function EventAdminPage() {
         [stats?.registrants],
     );
 
+    const regConfig = useMemo(
+        () => getRegistrationConfig((stats?.event as { config?: Record<string, unknown> } | undefined)?.config),
+        [stats?.event],
+    );
+    const customFields = useMemo(() => regConfig.customFields ?? [], [regConfig.customFields]);
+
     const filteredAttendees = useMemo(() => {
         const term = search.trim().toLowerCase();
 
@@ -118,7 +139,12 @@ export default function EventAdminPage() {
             }
             if (!term) return true;
 
+            const customMatch = customFields.some((cf) =>
+                formatCustomAnswer(r.custom_answers?.[cf.id]).toLowerCase().includes(term),
+            );
+
             return (
+                customMatch ||
                 r.first_name?.toLowerCase().includes(term) ||
                 r.last_name?.toLowerCase().includes(term) ||
                 r.email?.toLowerCase().includes(term) ||
@@ -126,7 +152,7 @@ export default function EventAdminPage() {
                 r.department?.toLowerCase().includes(term)
             );
         });
-    }, [registrants, search, levelFilter]);
+    }, [registrants, search, levelFilter, customFields]);
 
     const exportCSV = () => {
         if (!registrants.length) return;
@@ -143,6 +169,7 @@ export default function EventAdminPage() {
             "RCF Member",
             "Registered At",
             "Checked In At",
+            ...customFields.map((cf) => cf.label),
         ];
 
         const rows = registrants.map((r) => [
@@ -157,6 +184,7 @@ export default function EventAdminPage() {
             r.is_rcf_member ? "Yes" : "No",
             formatEventDateTime(parseEventDate(r.created_at)),
             r.checked_in_at ? formatEventDateTime(parseEventDate(r.checked_in_at)) : "",
+            ...customFields.map((cf) => formatCustomAnswer(r.custom_answers?.[cf.id])),
         ]);
 
         // Shared helper: quoting, a UTF-8 marker for Excel, and formula-injection
@@ -219,6 +247,15 @@ export default function EventAdminPage() {
                         </div>
 
                         <div className="flex shrink-0 items-center gap-2">
+                            {canEditForm && (
+                                <Link
+                                    href={`/events/${slug}/edit`}
+                                    className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-rcf-navy/40 hover:text-rcf-navy"
+                                >
+                                    <Pencil className="h-4 w-4" />
+                                    <span className="hidden sm:inline">Edit form</span>
+                                </Link>
+                            )}
                             <button
                                 type="button"
                                 onClick={loadData}
@@ -388,6 +425,65 @@ export default function EventAdminPage() {
                                     )}
                                 </div>
                             </section>
+
+                            {customFields.some((cf) => isOptionFieldType(cf.type)) && (
+                                <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-6">
+                                    <h2 className="text-base font-bold text-slate-900">
+                                        Option &amp; quota breakdown
+                                    </h2>
+                                    <div className="mt-4 space-y-5">
+                                        {customFields
+                                            .filter((cf) => isOptionFieldType(cf.type))
+                                            .map((cf) => (
+                                                <div key={cf.id} className="space-y-2.5">
+                                                    <h3 className="text-sm font-semibold text-slate-800">
+                                                        {cf.label}
+                                                    </h3>
+                                                    <ul className="space-y-2">
+                                                        {(cf.options ?? []).map((opt) => {
+                                                            const count = registrants.filter((r) => {
+                                                                const ans = r.custom_answers?.[cf.id];
+                                                                return Array.isArray(ans)
+                                                                    ? ans.includes(opt.label)
+                                                                    : ans === opt.label;
+                                                            }).length;
+                                                            const pct = opt.quota
+                                                                ? Math.min(100, Math.round((count / opt.quota) * 100))
+                                                                : registrants.length
+                                                                    ? Math.round((count / registrants.length) * 100)
+                                                                    : 0;
+                                                            return (
+                                                                <li key={opt.label} className="space-y-1">
+                                                                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                                                                        <span className="font-medium text-slate-700">
+                                                                            {opt.label}
+                                                                        </span>
+                                                                        <span className="text-slate-500 tabular-nums">
+                                                                            <strong className="text-slate-900">
+                                                                                {count}
+                                                                            </strong>
+                                                                            {opt.quota ? ` / ${opt.quota}` : ""}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                                                        <div
+                                                                            className={`h-full rounded-full ${
+                                                                                opt.quota && count >= opt.quota
+                                                                                    ? "bg-amber-500"
+                                                                                    : "bg-rcf-navy"
+                                                                            }`}
+                                                                            style={{ width: `${pct}%` }}
+                                                                        />
+                                                                    </div>
+                                                                </li>
+                                                            );
+                                                        })}
+                                                    </ul>
+                                                </div>
+                                            ))}
+                                    </div>
+                                </section>
+                            )}
                         </div>
                     )}
 
@@ -473,6 +569,18 @@ export default function EventAdminPage() {
                                                             {r.department}
                                                         </span>
                                                     )}
+                                                    {customFields.map((cf) => {
+                                                        const ans = formatCustomAnswer(r.custom_answers?.[cf.id]);
+                                                        if (!ans) return null;
+                                                        return (
+                                                            <span
+                                                                key={cf.id}
+                                                                className="rounded-lg bg-rcf-navy/5 px-2 py-1 text-rcf-navy"
+                                                            >
+                                                                {cf.label}: {ans}
+                                                            </span>
+                                                        );
+                                                    })}
                                                 </div>
                                             </li>
                                         ))}
@@ -514,6 +622,26 @@ export default function EventAdminPage() {
                                                                     <p className="text-xs text-slate-500">
                                                                         {r.department}
                                                                     </p>
+                                                                )}
+                                                                {customFields.some((cf) =>
+                                                                    !!formatCustomAnswer(r.custom_answers?.[cf.id]),
+                                                                ) && (
+                                                                    <div className="mt-1 flex flex-wrap gap-1.5">
+                                                                        {customFields.map((cf) => {
+                                                                            const ans = formatCustomAnswer(
+                                                                                r.custom_answers?.[cf.id],
+                                                                            );
+                                                                            if (!ans) return null;
+                                                                            return (
+                                                                                <span
+                                                                                    key={cf.id}
+                                                                                    className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600"
+                                                                                >
+                                                                                    {cf.label}: {ans}
+                                                                                </span>
+                                                                            );
+                                                                        })}
+                                                                    </div>
                                                                 )}
                                                             </td>
                                                             <td className="px-5 py-4">

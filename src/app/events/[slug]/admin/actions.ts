@@ -59,7 +59,7 @@ export async function getEventAdminStats(slug: string): Promise<EventAdminStats 
         .single();
 
     if (!event) return null;
-    const { read, write, manage } = await eventAccessFor(event.config);
+    const { read, write, editForm, manage } = await eventAccessFor(event.config, event.id);
     if (!read) return null;
 
     const { data: regs, error } = await db
@@ -119,7 +119,7 @@ export async function getEventAdminStats(slug: string): Promise<EventAdminStats 
         rcfMembers,
         guests: total - rcfMembers,
         checkedIn: registrations.filter((r) => !!r.checked_in_at).length,
-        access: { read, write, manage },
+        access: { read, write, editForm, manage },
         registrants: registrations.sort(
             (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
         ),
@@ -128,8 +128,8 @@ export async function getEventAdminStats(slug: string): Promise<EventAdminStats 
 
 export async function getEventQuestions(eventId: string) {
     try {
-        const { data: event } = await db.from("events").select("config").eq("id", eventId).maybeSingle();
-        if (!event || !(await eventAccessFor(event.config)).read) {
+        const { data: event } = await db.from("events").select("id, config").eq("id", eventId).maybeSingle();
+        if (!event || !(await eventAccessFor(event.config, event.id)).read) {
             return { success: false, error: "You don't have access to this event." };
         }
 
@@ -158,8 +158,8 @@ export async function getEventQuestions(eventId: string) {
  */
 export async function checkInAttendeeAction(eventId: string, registrationId: string) {
     try {
-        const { data: event } = await db.from("events").select("config").eq("id", eventId).maybeSingle();
-        if (!event || !(await eventAccessFor(event.config)).write) {
+        const { data: event } = await db.from("events").select("id, config").eq("id", eventId).maybeSingle();
+        if (!event || !(await eventAccessFor(event.config, event.id)).write) {
             return { success: false as const, error: "You can't check people in for this event." };
         }
         const id = (registrationId || "").trim();

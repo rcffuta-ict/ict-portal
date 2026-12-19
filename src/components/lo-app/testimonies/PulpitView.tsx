@@ -1,8 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { BookOpen, Calendar, Check, Copy, X } from "lucide-react";
+import { BookOpen, Calendar, Check, Copy, Download, FileText, Loader2, X } from "lucide-react";
 import { FilterDropdown, type FilterDropdownOption } from "./FilterDropdown";
+import { exportTestimoniesBulkAction } from "@/app/lo-app/testimonies/actions";
+import { exportTestimoniesFile, type TestimonyExportFormat } from "@/lib/testimony-export";
 import { TESTIMONY_CATEGORIES, type Testimony } from "@/lib/testimonies";
 import type { TestimonyCycles, TestimonyCycleId, CycleRange } from "@/lib/testimony-cycle";
 
@@ -30,6 +32,7 @@ export function PulpitView({
     onNotify,
 }: PulpitViewProps) {
     const [readIds, setReadIds] = useState<Record<string, boolean>>({});
+    const [exportingMode, setExportingMode] = useState<TestimonyExportFormat | null>(null);
 
     const cycleOptions = useMemo<FilterDropdownOption<TestimonyCycleId>[]>(
         () =>
@@ -44,24 +47,34 @@ export function PulpitView({
 
     const approvedItems = items.filter((t) => t.status === "approved");
 
-    const handleCopyAll = () => {
-        if (approvedItems.length === 0) {
-            onNotify?.("error", "No published testimonies to copy");
-            return;
+    const handleBulkExport = async (mode: TestimonyExportFormat) => {
+        if (exportingMode) return;
+        setExportingMode(mode);
+        try {
+            const res = await exportTestimoniesBulkAction({ cycle });
+            const list = res.success ? res.data : approvedItems;
+            if (!res.success && approvedItems.length === 0) {
+                onNotify?.("error", res.error || "No published testimonies to export");
+                return;
+            }
+            if (list.length === 0) {
+                onNotify?.("error", "No published testimonies in this cycle to export");
+                return;
+            }
+
+            const activeCycleInfo = cycles.allCycles.find((c: CycleRange) => c.id === cycle);
+            await exportTestimoniesFile(mode, list, activeCycleInfo);
+            onNotify?.(
+                "success",
+                mode === "copy"
+                    ? `Copied ${list.length} testimonies to clipboard!`
+                    : `Exported ${list.length} testimonies (.${mode})`,
+            );
+        } catch {
+            onNotify?.("error", "Couldn't export testimonies. Please try again.");
+        } finally {
+            setExportingMode(null);
         }
-        const activeCycleInfo = cycles.allCycles.find((c: CycleRange) => c.id === cycle);
-        const header = `*RCF FUTA TESTIMONIES — ${activeCycleInfo?.label ?? "Sunday Service"}*\n\n`;
-        const text =
-            header +
-            approvedItems
-                .map((t, idx) => {
-                    const author = t.isAnonymous ? "Anonymous" : t.authorName;
-                    const scripture = t.scriptureReference ? ` (${t.scriptureReference})` : "";
-                    return `*${idx + 1}. ${t.title}*${scripture}\n_By: ${author}_\n\n${t.body}\n`;
-                })
-                .join("\n--------------------\n\n");
-        navigator.clipboard.writeText(text);
-        onNotify?.("success", "Copied testimonies to clipboard!");
     };
 
     return (
@@ -81,14 +94,45 @@ export function PulpitView({
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
-                            onClick={handleCopyAll}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-rcf-gold px-3.5 text-xs font-bold text-rcf-navy shadow-sm transition-transform active:scale-95 hover:bg-yellow-400"
+                            disabled={!!exportingMode}
+                            onClick={() => void handleBulkExport("copy")}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-rcf-gold px-3 text-xs font-bold text-rcf-navy shadow-sm transition-transform active:scale-95 hover:bg-yellow-400 disabled:opacity-60"
                         >
-                            <Copy className="h-3.5 w-3.5" />
-                            <span>Copy for WhatsApp / Bulletin</span>
+                            {exportingMode === "copy" ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                            ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                            )}
+                            <span>Copy all</span>
+                        </button>
+                        <button
+                            type="button"
+                            disabled={!!exportingMode}
+                            onClick={() => void handleBulkExport("txt")}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-60"
+                        >
+                            {exportingMode === "txt" ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                            ) : (
+                                <FileText className="h-3.5 w-3.5" />
+                            )}
+                            <span>Script (.txt)</span>
+                        </button>
+                        <button
+                            type="button"
+                            disabled={!!exportingMode}
+                            onClick={() => void handleBulkExport("csv")}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-60"
+                        >
+                            {exportingMode === "csv" ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                            ) : (
+                                <Download className="h-3.5 w-3.5" />
+                            )}
+                            <span>Excel (.csv)</span>
                         </button>
                         <button
                             type="button"

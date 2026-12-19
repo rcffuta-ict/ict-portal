@@ -24,7 +24,7 @@ export const PORTAL_TABLES = [
     "zone_pastors", "module_access",
     "profile_login", "auth_sessions", "login_events",
     "registration_invites", "invite_events",
-    "events", "event_registrations", "event_questions", "question_stars",
+    "events", "event_registrations", "event_questions", "event_admins", "question_stars",
     // question_flags is KEPT deliberately — the event_questions_with_details view
     // depends on it. See migration 0013.
     "question_flags",

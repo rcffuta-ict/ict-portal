@@ -18,11 +18,10 @@ import { truncate } from "@/lib/utils";
 interface EventCardProps {
     event: EventRecord;
     index: number;
-    isAdmin: boolean;
-    onEdit: (event: EventRecord) => void;
+    canEdit: boolean;
 }
 
-export function EventCard({ event, index, isAdmin, onEdit }: EventCardProps) {
+export function EventCard({ event, index, canEdit }: EventCardProps) {
     const reduceMotion = useReducedMotion();
     const eventDate = useMemo(() => parseEventDate(event.date), [event.date]);
     const dateParts = useMemo(() => getEventDateParts(eventDate), [eventDate]);
@@ -115,15 +114,14 @@ export function EventCard({ event, index, isAdmin, onEdit }: EventCardProps) {
                     <ArrowRight className="h-4 w-4" />
                 </Link>
 
-                {isAdmin && (
-                    <button
-                        type="button"
-                        onClick={() => onEdit(event)}
+                {canEdit && (
+                    <Link
+                        href={`/events/${event.slug}/edit`}
                         aria-label={`Edit ${event.title}`}
                         className="rounded-2xl border border-slate-200 p-3 text-slate-400 transition-colors hover:border-rcf-navy/30 hover:text-rcf-navy focus-visible:ring-4 focus-visible:ring-rcf-navy/20 focus-visible:outline-none"
                     >
                         <Pencil className="h-4 w-4" />
-                    </button>
+                    </Link>
                 )}
             </div>
         </motion.article>

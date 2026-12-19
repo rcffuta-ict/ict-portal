@@ -266,6 +266,13 @@ export const BACKUP_TABLES: TableSpec[] = [
         required: false,
     },
     {
+        name: "event_admins",
+        label: "Event admins",
+        description: "Chosen leaders assigned to administer specific events.",
+        group: "activity",
+        required: false,
+    },
+    {
         name: "testimonies",
         label: "Testimonies",
         description: "Member testimonies and their moderation state.",

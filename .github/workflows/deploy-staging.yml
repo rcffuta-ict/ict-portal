@@ -123,7 +123,7 @@ jobs:
                   {
                       echo "### Result"
                       echo '```'
-                      supabase db push 2>&1 | tee /dev/stderr
+                      supabase db push --include-all 2>&1 | tee /dev/stderr
                       echo '```'
                   } >> "$GITHUB_STEP_SUMMARY"
 

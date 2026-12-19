@@ -18,12 +18,77 @@ export interface EventLocation {
     mapUrl?: string;
 }
 
+export type CustomFieldType =
+    | "text"
+    | "textarea"
+    | "number"
+    | "radio"
+    | "select"
+    | "checkboxes";
+
+export interface CustomFieldOption {
+    label: string;
+    /** Maximum number of registrants that may select this option; null/undefined = unlimited. */
+    quota?: number | null;
+}
+
+export interface CustomField {
+    id: string;
+    label: string;
+    type: CustomFieldType;
+    required: boolean;
+    placeholder?: string;
+    helpText?: string;
+    options?: CustomFieldOption[];
+}
+
+export type EventRegistrationWindowState = "open" | "upcoming" | "closed";
+
 export interface EventRegistrationConfig {
     enabled: boolean;
     fields: string[];
+    /** Built-in fields the organizer explicitly marked optional (all enabled ones default to required). */
+    optionalFields?: string[];
+    customFields?: CustomField[];
+    /** Overall registration cap; null/undefined = unlimited. */
+    capacity?: number | null;
+    /** Optional ISO timestamp before which registration has not opened yet. */
+    opensAt?: string | null;
+    /** Optional ISO timestamp after which registration automatically closes. */
+    closesAt?: string | null;
+    /** Optional note shown alongside the confirmation QR ticket. */
+    confirmationMessage?: string | null;
     allowGuest?: boolean;
     allowAlumni?: boolean;
     allowStudents?: boolean;
+}
+
+export function isOptionFieldType(type: CustomFieldType): boolean {
+    return type === "radio" || type === "select" || type === "checkboxes";
+}
+
+export function isBuiltInFieldRequired(
+    regConfig: EventRegistrationConfig,
+    fieldId: string,
+    alwaysRequiredForVisitor = false,
+): boolean {
+    if (alwaysRequiredForVisitor || fieldId === "firstName" || fieldId === "lastName") {
+        return true;
+    }
+    return !(regConfig.optionalFields ?? []).includes(fieldId);
+}
+
+export function getEventRegistrationWindowState(
+    regConfig: EventRegistrationConfig,
+    now: Date = new Date(),
+): EventRegistrationWindowState {
+    const opensAt = regConfig.opensAt ? parseEventDate(regConfig.opensAt) : null;
+    if (opensAt && now.getTime() < opensAt.getTime()) return "upcoming";
+
+    const closesAt = regConfig.closesAt ? parseEventDate(regConfig.closesAt) : null;
+    if (closesAt && now.getTime() > closesAt.getTime()) return "closed";
+
+    return "open";
 }
 
 export interface EventConfig {
@@ -61,13 +126,100 @@ export interface EventRecord {
 /* Config readers                                                             */
 /* -------------------------------------------------------------------------- */
 
+function sanitizeCustomFields(raw: unknown): CustomField[] {
+    if (!Array.isArray(raw)) return [];
+    const seenIds = new Set<string>();
+    const validTypes = new Set<CustomFieldType>([
+        "text",
+        "textarea",
+        "number",
+        "radio",
+        "select",
+        "checkboxes",
+    ]);
+
+    const result: CustomField[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const f = item as Record<string, unknown>;
+        const id = typeof f.id === "string" ? f.id.trim() : "";
+        const label = typeof f.label === "string" ? f.label.trim() : "";
+        const type = typeof f.type === "string" && validTypes.has(f.type as CustomFieldType)
+            ? (f.type as CustomFieldType)
+            : null;
+        if (!id || !label || !type || seenIds.has(id)) continue;
+        seenIds.add(id);
+
+        let options: CustomFieldOption[] | undefined;
+        if (isOptionFieldType(type)) {
+            const rawOptions = Array.isArray(f.options) ? f.options : [];
+            const seenLabels = new Set<string>();
+            options = [];
+            for (const opt of rawOptions) {
+                if (!opt || typeof opt !== "object") continue;
+                const o = opt as Record<string, unknown>;
+                const optLabel = typeof o.label === "string" ? o.label.trim() : "";
+                if (!optLabel || seenLabels.has(optLabel.toLowerCase())) continue;
+                seenLabels.add(optLabel.toLowerCase());
+                const rawQuota = typeof o.quota === "number"
+                    ? o.quota
+                    : typeof o.quota === "string" && o.quota.trim()
+                        ? Number(o.quota)
+                        : null;
+                const quota = rawQuota !== null && Number.isFinite(rawQuota) && rawQuota > 0
+                    ? Math.floor(rawQuota)
+                    : null;
+                options.push({ label: optLabel, quota });
+            }
+            if (options.length === 0) continue;
+        }
+
+        result.push({
+            id,
+            label,
+            type,
+            required: !!f.required,
+            placeholder: typeof f.placeholder === "string" && f.placeholder.trim()
+                ? f.placeholder.trim()
+                : undefined,
+            helpText: typeof f.helpText === "string" && f.helpText.trim()
+                ? f.helpText.trim()
+                : undefined,
+            options,
+        });
+    }
+    return result;
+}
+
 export function getRegistrationConfig(
     config: Record<string, unknown> | null | undefined,
 ): EventRegistrationConfig {
     const raw = (config as EventConfig | null | undefined)?.registration;
+    const rawCap = typeof raw?.capacity === "number"
+        ? raw.capacity
+        : typeof raw?.capacity === "string" && String(raw.capacity).trim()
+            ? Number(raw.capacity)
+            : null;
+    const capacity = rawCap !== null && Number.isFinite(rawCap) && rawCap > 0
+        ? Math.floor(rawCap)
+        : null;
+
     return {
         enabled: !!raw?.enabled,
-        fields: Array.isArray(raw?.fields) ? raw.fields : [],
+        fields: Array.isArray(raw?.fields)
+            ? raw.fields.filter((f): f is string => typeof f === "string" && !!f.trim())
+            : [],
+        optionalFields: Array.isArray(raw?.optionalFields)
+            ? raw.optionalFields.filter((f): f is string => typeof f === "string" && !!f.trim())
+            : [],
+        customFields: sanitizeCustomFields(raw?.customFields),
+        capacity,
+        opensAt: typeof raw?.opensAt === "string" && raw.opensAt.trim() ? raw.opensAt.trim() : null,
+        closesAt: typeof raw?.closesAt === "string" && raw.closesAt.trim() ? raw.closesAt.trim() : null,
+        confirmationMessage:
+            typeof raw?.confirmationMessage === "string" && raw.confirmationMessage.trim()
+                ? raw.confirmationMessage.trim()
+                : null,
         allowGuest: raw?.allowGuest ?? true,
         allowAlumni: raw?.allowAlumni ?? true,
         allowStudents: raw?.allowStudents ?? true,

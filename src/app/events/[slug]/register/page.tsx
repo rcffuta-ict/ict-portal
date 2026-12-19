@@ -12,6 +12,7 @@ import {
     AlertCircle,
     ArrowLeft,
     CalendarDays,
+    Check,
     CheckCircle2,
     Clock,
     Loader2,
@@ -21,7 +22,7 @@ import {
     X,
 } from "lucide-react";
 import { useProfileStore } from "@/lib/stores/profile.store";
-import { getEventBySlug, registerForEvent } from "../../actions";
+import { getEventBySlug, getEventQuotaStatus, registerForEvent } from "../../actions";
 import { CompactPreloader } from "@/components/ui/preloader";
 import { Logo } from "@/components/ui/logo";
 import { GENDER_OPTIONS } from "@/lib/gender";
@@ -29,12 +30,18 @@ import { parseLevelTokenInput } from "@/lib/level-token";
 import {
     EVENT_TIME_ZONE_LABEL,
     EventRecord,
+    EventRegistrationConfig,
     formatEventDate,
+    formatEventDateTime,
     formatEventTime,
     getEventLocation,
+    getEventRegistrationWindowState,
     getRegistrationConfig,
+    isBuiltInFieldRequired,
+    isOptionFieldType,
     levelOptionsFor,
     parseEventDate,
+    type CustomField,
 } from "@/lib/event-utils";
 
 /* -------------------------------------------------------------------------- */
@@ -47,8 +54,18 @@ export default function GenericEventRegistration() {
 
     const [event, setEvent] = useState<EventRecord | null>(null);
     const [testEmailDomain, setTestEmailDomain] = useState<string | null>(null);
+    const [totalRegistered, setTotalRegistered] = useState(0);
+    const [optionCounts, setOptionCounts] = useState<Record<string, Record<string, number>>>({});
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+
+    const refreshQuotas = useCallback(async (eventId: string) => {
+        const quotaRes = await getEventQuotaStatus(eventId).catch(() => null);
+        if (quotaRes?.success) {
+            setTotalRegistered(quotaRes.totalRegistered);
+            setOptionCounts(quotaRes.optionCounts);
+        }
+    }, []);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -56,8 +73,10 @@ export default function GenericEventRegistration() {
         try {
             const result = await getEventBySlug(slug);
             if (result.success && result.data) {
-                setEvent(result.data as EventRecord);
+                const ev = result.data as EventRecord;
+                setEvent(ev);
                 setTestEmailDomain(result.testEmailDomain ?? null);
+                await refreshQuotas(ev.id);
             } else {
                 setError(result.error || "Event not found");
             }
@@ -67,7 +86,7 @@ export default function GenericEventRegistration() {
         } finally {
             setLoading(false);
         }
-    }, [slug]);
+    }, [slug, refreshQuotas]);
 
     useEffect(() => {
         load();
@@ -101,8 +120,16 @@ export default function GenericEventRegistration() {
         );
     }
 
-    // `event` is settled here, so the form mounts with the final field config.
-    return <RegistrationView event={event} slug={slug} testEmailDomain={testEmailDomain} />;
+    return (
+        <RegistrationView
+            event={event}
+            slug={slug}
+            testEmailDomain={testEmailDomain}
+            totalRegistered={totalRegistered}
+            optionCounts={optionCounts}
+            onRefreshQuotas={() => refreshQuotas(event.id)}
+        />
+    );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -119,6 +146,7 @@ type FieldName =
     | "department"
     | "matricNumber";
 type FormValues = Record<FieldName, string>;
+type CustomAnswersState = Record<string, string | string[]>;
 
 const EMPTY_VALUES: FormValues = {
     firstName: "",
@@ -135,9 +163,18 @@ const EMPTY_VALUES: FormValues = {
  * Only the fields the admin chose to collect are validated. Outside production the
  * email must also use the test domain (the server refuses anything else anyway).
  */
-function buildSchema(fields: string[], testEmailDomain: string | null) {
+function buildSchema(
+    fields: string[],
+    regConfig: EventRegistrationConfig,
+    isAuthenticated: boolean,
+    testEmailDomain: string | null,
+) {
     const required = (message: string) => z.string().trim().min(1, message);
     const optional = z.string().optional();
+
+    const req = (id: FieldName) =>
+        fields.includes(id) &&
+        isBuiltInFieldRequired(regConfig, id, !isAuthenticated && id === "phone");
 
     const shape: Record<FieldName, z.ZodTypeAny> = {
         firstName: fields.includes("firstName")
@@ -148,39 +185,105 @@ function buildSchema(fields: string[], testEmailDomain: string | null) {
             ? z
                 .string()
                 .trim()
-                .min(1, "Enter your email address")
-                .regex(/^[^@\s]+@[^@\s]+\.[^@\s]+$/, "Enter a valid email address")
-                .refine(
-                    (v) => !testEmailDomain || v.toLowerCase().endsWith(`@${testEmailDomain}`),
-                    `This is a test environment: use an @${testEmailDomain} email address.`,
-                )
+                .superRefine((v, ctx) => {
+                    if (req("email") && !v) {
+                        ctx.addIssue({ code: "custom", message: "Enter your email address" });
+                        return;
+                    }
+                    if (!v) return;
+                    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) {
+                        ctx.addIssue({ code: "custom", message: "Enter a valid email address" });
+                        return;
+                    }
+                    if (testEmailDomain && !v.toLowerCase().endsWith(`@${testEmailDomain}`)) {
+                        ctx.addIssue({
+                            code: "custom",
+                            message: `This is a test environment: use an @${testEmailDomain} email address.`,
+                        });
+                    }
+                })
             : optional,
         phone: fields.includes("phone")
             ? z
                 .string()
                 .trim()
-                .min(1, "Enter your phone number")
-                .regex(/^[0-9+\-\s()]{7,20}$/, "Enter a valid phone number")
+                .superRefine((v, ctx) => {
+                    if (req("phone") && !v) {
+                        ctx.addIssue({ code: "custom", message: "Enter your phone number" });
+                        return;
+                    }
+                    if (v && !/^[0-9+\-\s()]{7,20}$/.test(v)) {
+                        ctx.addIssue({ code: "custom", message: "Enter a valid phone number" });
+                    }
+                })
             : optional,
-        gender: fields.includes("gender") ? required("Select an option") : optional,
-        level: fields.includes("level") ? required("Select your level") : optional,
-        department: fields.includes("department") ? required("Enter your department") : optional,
-        matricNumber: fields.includes("matricNumber")
-            ? required("Enter your matric number")
-            : optional,
+        gender: req("gender") ? required("Select an option") : optional,
+        level: req("level") ? required("Select your level") : optional,
+        department: req("department") ? required("Enter your department") : optional,
+        matricNumber: req("matricNumber") ? required("Enter your matric number") : optional,
     };
 
     return z.object(shape);
+}
+
+function validateCustomFieldsClient(
+    customFields: CustomField[],
+    answers: CustomAnswersState,
+    optionCounts: Record<string, Record<string, number>>,
+): Record<string, string> {
+    const errs: Record<string, string> = {};
+
+    for (const field of customFields) {
+        const val = answers[field.id];
+        if (field.type === "checkboxes") {
+            const arr = Array.isArray(val) ? val : [];
+            if (field.required && arr.length === 0) {
+                errs[field.id] = "Select at least one option";
+                continue;
+            }
+            const fullOpt = (field.options ?? []).find(
+                (o) => arr.includes(o.label) && o.quota && (optionCounts[field.id]?.[o.label] ?? 0) >= o.quota,
+            );
+            if (fullOpt) {
+                errs[field.id] = `"${fullOpt.label}" is already full`;
+            }
+            continue;
+        }
+
+        const str = typeof val === "string" ? val.trim() : "";
+        if (field.required && !str) {
+            errs[field.id] = isOptionFieldType(field.type) ? "Select an option" : "This field is required";
+            continue;
+        }
+        if (str && field.type === "number" && !Number.isFinite(Number(str))) {
+            errs[field.id] = "Enter a valid number";
+            continue;
+        }
+        if (str && isOptionFieldType(field.type)) {
+            const opt = (field.options ?? []).find((o) => o.label === str);
+            if (opt?.quota && (optionCounts[field.id]?.[opt.label] ?? 0) >= opt.quota) {
+                errs[field.id] = `"${opt.label}" is already full`;
+            }
+        }
+    }
+
+    return errs;
 }
 
 function RegistrationView({
     event,
     slug,
     testEmailDomain,
+    totalRegistered,
+    optionCounts,
+    onRefreshQuotas,
 }: {
     event: EventRecord;
     slug: string;
     testEmailDomain: string | null;
+    totalRegistered: number;
+    optionCounts: Record<string, Record<string, number>>;
+    onRefreshQuotas: () => Promise<void>;
 }) {
     const user = useProfileStore((e) => e.user);
     const reduceMotion = useReducedMotion();
@@ -191,8 +294,11 @@ function RegistrationView({
     // The ticket: the new registration's id, rendered as a QR for door check-in.
     const [ticket, setTicket] = useState<{ id: string; name: string } | null>(null);
     const [showLoginHint, setShowLoginHint] = useState(true);
+    const [customAnswers, setCustomAnswers] = useState<CustomAnswersState>({});
+    const [customErrors, setCustomErrors] = useState<Record<string, string>>({});
 
     const regConfig = useMemo(() => getRegistrationConfig(event.config), [event.config]);
+    const customFields = useMemo(() => regConfig.customFields ?? [], [regConfig.customFields]);
     // People not on the database (unauthenticated on an open event) must always
     // provide a phone number, even if the event was saved before this became default.
     const effectiveFields = useMemo(
@@ -205,6 +311,9 @@ function RegistrationView({
     const location = useMemo(() => getEventLocation(event.config), [event.config]);
     const eventDate = useMemo(() => parseEventDate(event.date), [event.date]);
     const levels = useMemo(() => levelOptionsFor(regConfig), [regConfig]);
+
+    const windowState = getEventRegistrationWindowState(regConfig);
+    const isAtCapacity = !!regConfig.capacity && totalRegistered >= regConfig.capacity;
 
     const defaultValues = useMemo<FormValues>(() => {
         if (!user?.profile) return EMPTY_VALUES;
@@ -226,7 +335,9 @@ function RegistrationView({
         reset,
         formState: { errors, isSubmitting },
     } = useForm<FormValues>({
-        resolver: zodResolver(buildSchema(effectiveFields, testEmailDomain)) as Resolver<FormValues>,
+        resolver: zodResolver(
+            buildSchema(effectiveFields, regConfig, isAuthenticated, testEmailDomain),
+        ) as Resolver<FormValues>,
         defaultValues,
     });
 
@@ -236,6 +347,8 @@ function RegistrationView({
     }, [defaultValues, reset]);
 
     const collects = (field: FieldName) => effectiveFields.includes(field);
+    const fieldRequired = (field: FieldName) =>
+        isBuiltInFieldRequired(regConfig, field, !isAuthenticated && field === "phone");
 
     /** The ticket shows the name the SERVER registered (the roster's, for members-only). */
     const onRegistered = (data: unknown, typedName: string) => {
@@ -245,8 +358,26 @@ function RegistrationView({
         setSubmitted(true);
     };
 
+    const setCustomAnswer = (fieldId: string, value: string | string[]) => {
+        setCustomAnswers((prev) => ({ ...prev, [fieldId]: value }));
+        setCustomErrors((prev) => {
+            if (!prev[fieldId]) return prev;
+            const next = { ...prev };
+            delete next[fieldId];
+            return next;
+        });
+    };
+
+    const validateCustomBeforeSubmit = (): boolean => {
+        const errs = validateCustomFieldsClient(customFields, customAnswers, optionCounts);
+        setCustomErrors(errs);
+        return Object.keys(errs).length === 0;
+    };
+
     const onSubmit = async (values: FormValues) => {
         setSubmitError(null);
+        if (!validateCustomBeforeSubmit()) return;
+
         try {
             const result = await registerForEvent({
                 event_id: event.id,
@@ -258,11 +389,15 @@ function RegistrationView({
                 level: values.level,
                 department: values.department,
                 matric_number: values.matricNumber,
+                custom_answers: customAnswers,
             });
 
             if (result.success) {
                 onRegistered(result.data, `${values.firstName} ${values.lastName}`.trim());
             } else {
+                if ("quotaExceeded" in result && result.quotaExceeded) {
+                    await onRefreshQuotas();
+                }
                 setSubmitError(result.error || "Registration failed. Please try again.");
             }
         } catch (err) {
@@ -290,6 +425,44 @@ function RegistrationView({
         );
     }
 
+    if (windowState === "upcoming" && regConfig.opensAt) {
+        return (
+            <Centered
+                title="Registration not open yet"
+                description={`Registration for ${event.title} opens on ${formatEventDateTime(parseEventDate(regConfig.opensAt))} ${EVENT_TIME_ZONE_LABEL}.`}
+                icon={<Clock className="h-8 w-8 text-rcf-navy" />}
+            >
+                <Link
+                    href={`/events/${slug}`}
+                    className="rounded-2xl bg-rcf-navy px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-rcf-navy-light"
+                >
+                    Event details
+                </Link>
+            </Centered>
+        );
+    }
+
+    if (windowState === "closed" || isAtCapacity) {
+        return (
+            <Centered
+                title={isAtCapacity ? "Event is full" : "Registration closed"}
+                description={
+                    isAtCapacity
+                        ? `${event.title} has reached its maximum capacity of ${regConfig.capacity} attendees.`
+                        : `The registration deadline for ${event.title} has passed.`
+                }
+                icon={<X className="h-8 w-8 text-slate-400" />}
+            >
+                <Link
+                    href={`/events/${slug}`}
+                    className="rounded-2xl bg-rcf-navy px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-rcf-navy-light"
+                >
+                    Event details
+                </Link>
+            </Centered>
+        );
+    }
+
     if (submitted) {
         return (
             <Centered
@@ -300,7 +473,14 @@ function RegistrationView({
                 {ticket && (
                     <figure className="mb-2 rounded-2xl border border-dashed border-slate-300 p-4">
                         <div className="mx-auto w-fit rounded-xl bg-white p-2">
-                            <QRCode value={ticket.id} size={168} level="Q" fgColor="currentColor" className="text-rcf-navy" aria-label="Your ticket QR code" />
+                            <QRCode
+                                value={ticket.id}
+                                size={168}
+                                level="Q"
+                                fgColor="currentColor"
+                                className="text-rcf-navy"
+                                aria-label="Your ticket QR code"
+                            />
                         </div>
                         <figcaption className="mt-3 space-y-1 text-center">
                             <p className="text-sm font-bold text-slate-900">{ticket.name}</p>
@@ -310,6 +490,11 @@ function RegistrationView({
                             </p>
                         </figcaption>
                     </figure>
+                )}
+                {regConfig.confirmationMessage && (
+                    <div className="mb-2 rounded-2xl bg-rcf-navy/5 px-4 py-3 text-left text-xs leading-relaxed whitespace-pre-wrap text-slate-700">
+                        {regConfig.confirmationMessage}
+                    </div>
                 )}
                 <Link
                     href={`/events/${slug}`}
@@ -383,6 +568,13 @@ function RegistrationView({
                                 </div>
                             </div>
                         </dl>
+
+                        {regConfig.capacity && (
+                            <p className="mt-5 inline-flex items-center rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/90">
+                                {Math.max(0, regConfig.capacity - totalRegistered)} spot
+                                {regConfig.capacity - totalRegistered === 1 ? "" : "s"} remaining
+                            </p>
+                        )}
                     </div>
                 </aside>
 
@@ -402,13 +594,20 @@ function RegistrationView({
                                         ? `${user.profile.firstName ?? ""} ${user.profile.lastName ?? ""}`.trim()
                                         : null
                                 }
+                                customFields={customFields}
+                                customAnswers={customAnswers}
+                                customErrors={customErrors}
+                                optionCounts={optionCounts}
+                                onCustomChange={setCustomAnswer}
+                                onValidateCustom={validateCustomBeforeSubmit}
+                                onRefreshQuotas={onRefreshQuotas}
                                 onRegistered={onRegistered}
                             />
                         ) : (
                             <>
                                 <h2 className="text-xl font-bold text-slate-900">Your details</h2>
                                 <p className="mt-1 text-sm text-slate-500">
-                            All fields below are required to complete your registration.
+                                    Fill in your details below to complete registration.
                                 </p>
 
                                 {!isAuthenticated && showLoginHint && (
@@ -416,24 +615,24 @@ function RegistrationView({
                                         <LogIn className="mt-0.5 h-5 w-5 shrink-0 text-rcf-navy" />
                                         <div className="flex-1">
                                             <p className="text-sm font-semibold text-slate-900">
-                                        Already a member?
+                                                Already a member?
                                             </p>
                                             <p className="mt-0.5 text-sm text-slate-500">
-                                        Log in and we&apos;ll fill this in for you.
+                                                Log in and we&apos;ll fill this in for you.
                                             </p>
                                             <div className="mt-3 flex gap-2">
                                                 <Link
                                                     href={`/login?returnUrl=/events/${slug}/register`}
                                                     className="rounded-xl bg-rcf-navy px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-rcf-navy-light"
                                                 >
-                                            Log in
+                                                    Log in
                                                 </Link>
                                                 <button
                                                     type="button"
                                                     onClick={() => setShowLoginHint(false)}
                                                     className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-500 hover:text-slate-900"
                                                 >
-                                            Dismiss
+                                                    Dismiss
                                                 </button>
                                             </div>
                                         </div>
@@ -487,7 +686,7 @@ function RegistrationView({
                                         {collects("email") && (
                                             <Field
                                                 id="email"
-                                                label="Email address"
+                                                label={fieldRequired("email") ? "Email address" : "Email address (optional)"}
                                                 error={errors.email?.message}
                                                 className="sm:col-span-2"
                                             >
@@ -506,7 +705,7 @@ function RegistrationView({
                                         {collects("phone") && (
                                             <Field
                                                 id="phone"
-                                                label="Phone number"
+                                                label={fieldRequired("phone") ? "Phone number" : "Phone number (optional)"}
                                                 error={errors.phone?.message}
                                             >
                                                 <input
@@ -522,7 +721,11 @@ function RegistrationView({
                                         )}
 
                                         {collects("gender") && (
-                                            <Field id="gender" label="Gender" error={errors.gender?.message}>
+                                            <Field
+                                                id="gender"
+                                                label={fieldRequired("gender") ? "Gender" : "Gender (optional)"}
+                                                error={errors.gender?.message}
+                                            >
                                                 <select
                                                     id="gender"
                                                     className={inputClass(!!errors.gender)}
@@ -530,7 +733,9 @@ function RegistrationView({
                                                 >
                                                     <option value="">Select</option>
                                                     {GENDER_OPTIONS.map((o) => (
-                                                        <option key={o.value} value={o.value}>{o.fellowshipLabel}</option>
+                                                        <option key={o.value} value={o.value}>
+                                                            {o.fellowshipLabel}
+                                                        </option>
                                                     ))}
                                                 </select>
                                             </Field>
@@ -539,7 +744,7 @@ function RegistrationView({
                                         {collects("level") && (
                                             <Field
                                                 id="level"
-                                                label="Level / status"
+                                                label={fieldRequired("level") ? "Level / status" : "Level / status (optional)"}
                                                 error={errors.level?.message}
                                             >
                                                 <select
@@ -560,7 +765,7 @@ function RegistrationView({
                                         {collects("department") && (
                                             <Field
                                                 id="department"
-                                                label="Department"
+                                                label={fieldRequired("department") ? "Department" : "Department (optional)"}
                                                 error={errors.department?.message}
                                             >
                                                 <input
@@ -575,7 +780,7 @@ function RegistrationView({
                                         {collects("matricNumber") && (
                                             <Field
                                                 id="matricNumber"
-                                                label="Matric number"
+                                                label={fieldRequired("matricNumber") ? "Matric number" : "Matric number (optional)"}
                                                 error={errors.matricNumber?.message}
                                             >
                                                 <input
@@ -588,6 +793,16 @@ function RegistrationView({
                                         )}
                                     </div>
 
+                                    {customFields.length > 0 && (
+                                        <CustomFieldsSection
+                                            fields={customFields}
+                                            answers={customAnswers}
+                                            errors={customErrors}
+                                            optionCounts={optionCounts}
+                                            onChange={setCustomAnswer}
+                                        />
+                                    )}
+
                                     <button
                                         type="submit"
                                         disabled={isSubmitting}
@@ -596,7 +811,7 @@ function RegistrationView({
                                         {isSubmitting ? (
                                             <>
                                                 <Loader2 className="h-4 w-4 animate-spin" />
-                                        Submitting...
+                                                Submitting...
                                             </>
                                         ) : (
                                             "Complete registration"
@@ -604,7 +819,7 @@ function RegistrationView({
                                     </button>
 
                                     <p className="pb-safe text-center text-xs text-slate-400">
-                                Your details are used only for this event.
+                                        Your details are used only for this event.
                                     </p>
                                 </form>
                             </>
@@ -612,6 +827,278 @@ function RegistrationView({
                     </motion.div>
                 </main>
             </div>
+        </div>
+    );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Custom fields renderer (supports option quotas + greyed-out full choices)   */
+/* -------------------------------------------------------------------------- */
+
+function CustomFieldsSection({
+    fields,
+    answers,
+    errors,
+    optionCounts,
+    onChange,
+}: {
+    fields: CustomField[];
+    answers: CustomAnswersState;
+    errors: Record<string, string>;
+    optionCounts: Record<string, Record<string, number>>;
+    onChange: (fieldId: string, value: string | string[]) => void;
+}) {
+    return (
+        <div className="space-y-5 border-t border-slate-200/80 pt-5">
+            {fields.map((field) => {
+                const err = errors[field.id];
+                const rawVal = answers[field.id];
+                const labelText = field.required ? field.label : `${field.label} (optional)`;
+
+                if (field.type === "textarea") {
+                    return (
+                        <Field
+                            key={field.id}
+                            id={`cf-${field.id}`}
+                            label={labelText}
+                            hint={field.helpText}
+                            error={err}
+                        >
+                            <textarea
+                                id={`cf-${field.id}`}
+                                rows={3}
+                                value={typeof rawVal === "string" ? rawVal : ""}
+                                onChange={(e) => onChange(field.id, e.target.value)}
+                                placeholder={field.placeholder}
+                                className={`${inputClass(!!err)} resize-y`}
+                            />
+                        </Field>
+                    );
+                }
+
+                if (field.type === "number") {
+                    return (
+                        <Field
+                            key={field.id}
+                            id={`cf-${field.id}`}
+                            label={labelText}
+                            hint={field.helpText}
+                            error={err}
+                        >
+                            <input
+                                id={`cf-${field.id}`}
+                                type="number"
+                                value={typeof rawVal === "string" ? rawVal : ""}
+                                onChange={(e) => onChange(field.id, e.target.value)}
+                                placeholder={field.placeholder}
+                                className={inputClass(!!err)}
+                            />
+                        </Field>
+                    );
+                }
+
+                if (field.type === "select") {
+                    const selected = typeof rawVal === "string" ? rawVal : "";
+                    return (
+                        <Field
+                            key={field.id}
+                            id={`cf-${field.id}`}
+                            label={labelText}
+                            hint={field.helpText}
+                            error={err}
+                        >
+                            <select
+                                id={`cf-${field.id}`}
+                                value={selected}
+                                onChange={(e) => onChange(field.id, e.target.value)}
+                                className={inputClass(!!err)}
+                            >
+                                <option value="">Select an option</option>
+                                {(field.options ?? []).map((opt) => {
+                                    const used = optionCounts[field.id]?.[opt.label] ?? 0;
+                                    const isFull = !!opt.quota && used >= opt.quota;
+                                    const remaining = opt.quota ? Math.max(0, opt.quota - used) : null;
+                                    return (
+                                        <option
+                                            key={opt.label}
+                                            value={opt.label}
+                                            disabled={isFull}
+                                        >
+                                            {opt.label}
+                                            {isFull
+                                                ? " — Full"
+                                                : remaining !== null
+                                                    ? ` (${remaining} left)`
+                                                    : ""}
+                                        </option>
+                                    );
+                                })}
+                            </select>
+                        </Field>
+                    );
+                }
+
+                if (field.type === "radio") {
+                    const selected = typeof rawVal === "string" ? rawVal : "";
+                    return (
+                        <fieldset key={field.id} className="space-y-2">
+                            <legend className="block text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                                {labelText}
+                            </legend>
+                            {field.helpText && (
+                                <p className="text-xs text-slate-500">{field.helpText}</p>
+                            )}
+                            <div className="space-y-2">
+                                {(field.options ?? []).map((opt) => {
+                                    const used = optionCounts[field.id]?.[opt.label] ?? 0;
+                                    const isFull = !!opt.quota && used >= opt.quota;
+                                    const remaining = opt.quota ? Math.max(0, opt.quota - used) : null;
+                                    const isPicked = selected === opt.label;
+                                    return (
+                                        <label
+                                            key={opt.label}
+                                            className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm transition-colors ${
+                                                isFull
+                                                    ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-65"
+                                                    : isPicked
+                                                        ? "cursor-pointer border-rcf-navy bg-rcf-navy/5 font-semibold text-rcf-navy"
+                                                        : "cursor-pointer border-slate-200 bg-white text-slate-800 hover:border-slate-300"
+                                            }`}
+                                        >
+                                            <span className="flex min-w-0 items-center gap-3">
+                                                <input
+                                                    type="radio"
+                                                    name={`cf-${field.id}`}
+                                                    value={opt.label}
+                                                    disabled={isFull}
+                                                    checked={isPicked}
+                                                    onChange={() => onChange(field.id, opt.label)}
+                                                    className="h-4 w-4 accent-rcf-navy disabled:cursor-not-allowed"
+                                                />
+                                                <span className="truncate">{opt.label}</span>
+                                            </span>
+                                            {isFull ? (
+                                                <span className="shrink-0 rounded-full bg-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-500">
+                                                    Full
+                                                </span>
+                                            ) : remaining !== null ? (
+                                                <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                                                    {remaining} left
+                                                </span>
+                                            ) : null}
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                            {err && (
+                                <p className="text-xs font-medium text-red-600" role="alert">
+                                    {err}
+                                </p>
+                            )}
+                        </fieldset>
+                    );
+                }
+
+                if (field.type === "checkboxes") {
+                    const picked = Array.isArray(rawVal) ? rawVal : [];
+                    return (
+                        <fieldset key={field.id} className="space-y-2">
+                            <legend className="block text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                                {labelText}
+                            </legend>
+                            {field.helpText && (
+                                <p className="text-xs text-slate-500">{field.helpText}</p>
+                            )}
+                            <div className="space-y-2">
+                                {(field.options ?? []).map((opt) => {
+                                    const used = optionCounts[field.id]?.[opt.label] ?? 0;
+                                    const isFull = !!opt.quota && used >= opt.quota;
+                                    const remaining = opt.quota ? Math.max(0, opt.quota - used) : null;
+                                    const checked = picked.includes(opt.label);
+                                    return (
+                                        <label
+                                            key={opt.label}
+                                            className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm transition-colors ${
+                                                isFull && !checked
+                                                    ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-65"
+                                                    : checked
+                                                        ? "cursor-pointer border-rcf-navy bg-rcf-navy/5 font-semibold text-rcf-navy"
+                                                        : "cursor-pointer border-slate-200 bg-white text-slate-800 hover:border-slate-300"
+                                            }`}
+                                        >
+                                            <span className="flex min-w-0 items-center gap-3">
+                                                <input
+                                                    type="checkbox"
+                                                    disabled={isFull && !checked}
+                                                    checked={checked}
+                                                    onChange={() => {
+                                                        if (checked) {
+                                                            onChange(
+                                                                field.id,
+                                                                picked.filter((v) => v !== opt.label),
+                                                            );
+                                                        } else {
+                                                            onChange(field.id, [...picked, opt.label]);
+                                                        }
+                                                    }}
+                                                    className="sr-only"
+                                                />
+                                                <span
+                                                    aria-hidden="true"
+                                                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                                        checked
+                                                            ? "border-rcf-navy bg-rcf-navy text-white"
+                                                            : isFull
+                                                                ? "border-slate-300 bg-slate-200"
+                                                                : "border-slate-300 bg-white"
+                                                    }`}
+                                                >
+                                                    {checked && <Check className="h-3 w-3" />}
+                                                </span>
+                                                <span className="truncate">{opt.label}</span>
+                                            </span>
+                                            {isFull ? (
+                                                <span className="shrink-0 rounded-full bg-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-500">
+                                                    Full
+                                                </span>
+                                            ) : remaining !== null ? (
+                                                <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                                                    {remaining} left
+                                                </span>
+                                            ) : null}
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                            {err && (
+                                <p className="text-xs font-medium text-red-600" role="alert">
+                                    {err}
+                                </p>
+                            )}
+                        </fieldset>
+                    );
+                }
+
+                // Default: short text
+                return (
+                    <Field
+                        key={field.id}
+                        id={`cf-${field.id}`}
+                        label={labelText}
+                        hint={field.helpText}
+                        error={err}
+                    >
+                        <input
+                            id={`cf-${field.id}`}
+                            type="text"
+                            value={typeof rawVal === "string" ? rawVal : ""}
+                            onChange={(e) => onChange(field.id, e.target.value)}
+                            placeholder={field.placeholder}
+                            className={inputClass(!!err)}
+                        />
+                    </Field>
+                );
+            })}
         </div>
     );
 }
@@ -641,25 +1128,35 @@ type MemberValues = z.infer<typeof memberSchema>;
 
 /**
  * Registration for an event only fellowship members may attend.
- *
- * Members prove who they are with their level token and the email on their record —
- * no login, since most members have none. The server checks the pair against the
- * roster and registers them with their recorded details (src/lib/event-member.ts), so
- * there is nothing else to fill in. A signed-in leader is recognised from their session.
+ * Profile fields come from the roster; any custom questions configured for the
+ * event are still collected here.
  */
 function MemberRegistration({
     eventId,
     collectsPhone,
     signedInName,
+    customFields,
+    customAnswers,
+    customErrors,
+    optionCounts,
+    onCustomChange,
+    onValidateCustom,
+    onRefreshQuotas,
     onRegistered,
 }: {
     eventId: string;
     collectsPhone: boolean;
     signedInName: string | null;
+    customFields: CustomField[];
+    customAnswers: CustomAnswersState;
+    customErrors: Record<string, string>;
+    optionCounts: Record<string, Record<string, number>>;
+    onCustomChange: (fieldId: string, value: string | string[]) => void;
+    onValidateCustom: () => boolean;
+    onRefreshQuotas: () => Promise<void>;
     onRegistered: (data: unknown, typedName: string) => void;
 }) {
     const [submitError, setSubmitError] = useState<string | null>(null);
-    // The signed-in path has no fields to validate, so it can't use the form's pending flag.
     const [registering, setRegistering] = useState(false);
     const {
         register,
@@ -672,15 +1169,24 @@ function MemberRegistration({
 
     const submit = async (values?: MemberValues) => {
         setSubmitError(null);
+        if (!onValidateCustom()) return;
+
         try {
             const result = await registerForEvent({
                 event_id: eventId,
                 level_token: values?.levelToken,
                 email: values?.email,
                 phone_number: values?.phone,
+                custom_answers: customAnswers,
             });
-            if (result.success) onRegistered(result.data, signedInName ?? "");
-            else setSubmitError(result.error || "Registration failed. Please try again.");
+            if (result.success) {
+                onRegistered(result.data, signedInName ?? "");
+            } else {
+                if ("quotaExceeded" in result && result.quotaExceeded) {
+                    await onRefreshQuotas();
+                }
+                setSubmitError(result.error || "Registration failed. Please try again.");
+            }
         } catch {
             setSubmitError("Something went wrong. Please check your connection and retry.");
         }
@@ -712,6 +1218,17 @@ function MemberRegistration({
                     We&apos;ll register you with the details on your member record.
                 </p>
                 {errorBox}
+                {customFields.length > 0 && (
+                    <div className="mt-6">
+                        <CustomFieldsSection
+                            fields={customFields}
+                            answers={customAnswers}
+                            errors={customErrors}
+                            optionCounts={optionCounts}
+                            onChange={onCustomChange}
+                        />
+                    </div>
+                )}
                 <SubmitButton
                     busy={registering}
                     onClick={async () => {
@@ -777,6 +1294,16 @@ function MemberRegistration({
                     </Field>
                 )}
 
+                {customFields.length > 0 && (
+                    <CustomFieldsSection
+                        fields={customFields}
+                        answers={customAnswers}
+                        errors={customErrors}
+                        optionCounts={optionCounts}
+                        onChange={onCustomChange}
+                    />
+                )}
+
                 <SubmitButton busy={isSubmitting} label="Complete registration" />
 
                 <p className="pb-safe text-center text-xs text-slate-400">
@@ -823,12 +1350,14 @@ function inputClass(hasError: boolean) {
 function Field({
     id,
     label,
+    hint,
     error,
     className = "",
     children,
 }: {
     id: string;
     label: string;
+    hint?: string;
     error?: string;
     className?: string;
     children: React.ReactNode;
@@ -841,6 +1370,7 @@ function Field({
             >
                 {label}
             </label>
+            {hint && <p className="text-xs text-slate-500">{hint}</p>}
             {children}
             {error && (
                 <p className="text-xs font-medium text-red-600" role="alert">

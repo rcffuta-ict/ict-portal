@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { AnimatePresence, useReducedMotion } from "framer-motion";
 import { AlertCircle, CalendarX2, Plus, Search } from "lucide-react";
 import { getEvents, getEventsCapabilityAction } from "./actions";
 import { CompactPreloader } from "@/components/ui/preloader";
 import { useProfileStore } from "@/lib/stores/profile.store";
-import { EventModal } from "@/components/events/EventModal";
 import { Logo } from "@/components/ui/logo";
 import { EventCard } from "@/components/events/EventCard";
 import { EventRecord, isEventUpcoming, parseEventDate } from "@/lib/event-utils";
@@ -26,26 +26,29 @@ export default function EventsPage() {
     const [error, setError] = useState<string | null>(null);
     const [search, setSearch] = useState("");
     const [filter, setFilter] = useState<FilterType>("all");
-    const [isModalOpen, setIsModalOpen] = useState(false);
-    const [editingEvent, setEditingEvent] = useState<EventRecord | null>(null);
 
     const reduceMotion = useReducedMotion();
     const { user } = useProfileStore();
-    // Creating and editing events is the System Admin's alone — asked of the server
-    // (getEventsCapabilityAction), which also refuses the actions for anyone else.
-    const [isAdmin, setIsAdmin] = useState(false);
+    // Creating events is the System Admin's alone; editing is open to System Admin, VPs,
+    // assigned Unit/Level organizers, and chosen Event Admins (all decided on the server).
+    const [canCreate, setCanCreate] = useState(false);
+    const [editableIds, setEditableIds] = useState<string[]>([]);
     useEffect(() => {
         if (!user) return;
         let cancelled = false;
         getEventsCapabilityAction()
             .then((c) => {
-                if (!cancelled) setIsAdmin(c.canCreate);
+                if (cancelled) return;
+                setCanCreate(c.canCreate);
+                setEditableIds(c.editableEventIds);
             })
             .catch(() => {});
         return () => {
             cancelled = true;
         };
     }, [user]);
+
+    const editableSet = useMemo(() => new Set(editableIds), [editableIds]);
 
     const loadEvents = useCallback(async () => {
         setLoading(true);
@@ -68,16 +71,6 @@ export default function EventsPage() {
     useEffect(() => {
         loadEvents();
     }, [loadEvents]);
-
-    const handleCreateClick = () => {
-        setEditingEvent(null);
-        setIsModalOpen(true);
-    };
-
-    const handleEditClick = (event: EventRecord) => {
-        setEditingEvent(event);
-        setIsModalOpen(true);
-    };
 
     const filteredEvents = useMemo(() => {
         const term = search.trim().toLowerCase();
@@ -124,13 +117,6 @@ export default function EventsPage() {
 
     return (
         <div className="min-h-screen bg-slate-50">
-            <EventModal
-                isOpen={isModalOpen}
-                onClose={() => setIsModalOpen(false)}
-                onSuccess={loadEvents}
-                event={editingEvent}
-            />
-
             {/* Header */}
             <header className="bg-rcf-navy pt-safe text-white">
                 <div className="mx-auto max-w-6xl px-4 pt-8 pb-10 sm:px-6 sm:pt-10 lg:px-8">
@@ -151,15 +137,14 @@ export default function EventsPage() {
                             </p>
                         </div>
 
-                        {isAdmin && (
-                            <button
-                                type="button"
-                                onClick={handleCreateClick}
+                        {canCreate && (
+                            <Link
+                                href="/events/new"
                                 className="inline-flex items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-semibold text-rcf-navy transition-colors hover:bg-rcf-gold focus-visible:ring-4 focus-visible:ring-white/30 focus-visible:outline-none"
                             >
                                 <Plus className="h-4 w-4" />
                                 New event
-                            </button>
+                            </Link>
                         )}
                     </div>
                 </div>
@@ -256,8 +241,7 @@ export default function EventsPage() {
                                     key={event.id}
                                     event={event}
                                     index={index}
-                                    isAdmin={isAdmin}
-                                    onEdit={handleEditClick}
+                                    canEdit={editableSet.has(event.id)}
                                 />
                             ))}
                         </AnimatePresence>
